@@ -1,0 +1,23 @@
+# --- core stack ---
+numpy>=1.24
+pandas>=2.1
+scikit-learn>=1.4
+tqdm>=4.66
+
+
+# --- gradient-boosted trees ---
+lightgbm>=4.2
+xgboost>=2.0
+catboost>=1.2.6
+
+# --- PyTorch (GPU build will be fetched from the cu122 index) ---
+torch==2.3.0
+torchvision==0.18.0
+torchaudio==2.3.0
+
+# --- PyTorch Geometric meta-package (will pull correct CUDA wheels) ---
+torch-geometric==2.5.3     # meta-pkg; depends on scatter/sparse/cluster
+
+# --- optional hyper-parameter tuning ---
+optuna>=3.6
+pyod>=1.13.0
