@@ -31,7 +31,7 @@ using only CAT + MLP -> 86.51 (100 K fold)
 
 using only CAT + MLP + Redlich-Kister  A0 -> 85.93
 using XGB + RF + ET + SVR + CAT + MLP + Redlich-Kister  A0 -> 86.66
-using only CAT + MLP + Redlich-Kister  A0 (1000 K fold)-> ???
+using XGB + RF + ET + SVR + CAT + MLP + Redlich-Kister  A0 (200 K fold)-> ???
 
 
 
@@ -39,6 +39,12 @@ using only CAT + MLP + Redlich-Kister  A0 (1000 K fold)-> ???
 
 
 ---- Done ----
+3. exponentiate all values and then finally take log (TRANSFORMATION)
+
+4. Analysis of prop values in a sheet
+
+5. look at chatgpt researches
+
 4. advanced feature engineering:
     read up feature engineering for blended jet fuels
 
@@ -49,3 +55,6 @@ using only CAT + MLP + Redlich-Kister  A0 (1000 K fold)-> ???
 
 
 4. Think about clamping to 0?
+
+5. stacking 5 different catboosters (different seeds)
+

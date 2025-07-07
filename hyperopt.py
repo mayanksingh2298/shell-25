@@ -42,7 +42,7 @@ def setup_logger(model_name, use_weights_in_loss=True):
     
     # Configure logger
     logger = logging.getLogger(f"optuna_{model_name}")
-    logger.setLevel(logging.INFO)
+    logger.setLevel(logging.DEBUG)
     
     # Clear any existing handlers
     if logger.handlers:
@@ -54,7 +54,7 @@ def setup_logger(model_name, use_weights_in_loss=True):
     
     # Console handler
     console_handler = logging.StreamHandler()
-    console_handler.setLevel(logging.INFO)
+    console_handler.setLevel(logging.DEBUG)
     
     # Formatter
     formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
