@@ -29,7 +29,8 @@ using only CAT + MLP + XGB  -> 82.32
 using only CAT + MLP -> 84.27
 using only CAT + MLP -> 86.51 (100 K fold)
 
-using only CAT + MLP + Redlich-Kister -> goes bad (trying catboose optim)
+using only CAT + MLP + Redlich-Kister  A0 -> 85.93
+using only CAT + MLP + Redlich-Kister  A0 (1000 K fold)-> ???
 
 
 
@@ -38,15 +39,7 @@ using only CAT + MLP + Redlich-Kister -> goes bad (trying catboose optim)
 
 ---- Done ----
 4. advanced feature engineering:
-    A. Feature Engineering (Highest Impact)
-    Your current physics features are basic. Add more sophisticated ones:
-    Cross-component interactions: Product features between different components
-    Polynomial features: Squares, cubes of fractions and properties
-    Ratio features: Property ratios between components
-    Component dominance features: Which component has highest/lowest fraction
-    Component property statistics: Min, max, std dev across components per property
-
-    Reilerg's something in chatgpt covo
+    read up feature engineering for blended jet fuels
 
 5. Look up catboost finetuning guide
 

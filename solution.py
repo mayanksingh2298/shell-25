@@ -31,7 +31,7 @@ is_mlp_enabled    = True      # include MLP branch?
 use_weights_in_loss = False    # True → weighted MSE (1/|y| weights), False → standard MSE
 remove_anomalies  = False
 add_physics_feats = True      # weighted-mean/var + spread features
-N_SPLITS, SEED    = 5, 42
+N_SPLITS, SEED    = 1000, 42
 
 # ───────── LOAD DATA ─────────
 # train_df = pd.read_csv("train_head.csv")
@@ -67,10 +67,11 @@ def add_redlich_kister_features(df):
                 
                 # Redlich-Kister excess terms
                 excess_0 = xi * xj * (pi - pj)  # A₀ term
-                excess_1 = xi * xj * (xi - xj) * (pi - pj)  # A₁ term  
-                excess_2 = xi * xj * (xi - xj)**2 * (pi - pj)  # A₂ term
+                # excess_1 = xi * xj * (xi - xj) * (pi - pj)  # A₁ term  
+                # excess_2 = xi * xj * (xi - xj)**2 * (pi - pj)  # A₂ term
                 
-                rk_features.extend([excess_0, excess_1, excess_2])
+                # rk_features.extend([excess_0, excess_1, excess_2])
+                rk_features.extend([excess_0])
 
     
     return np.column_stack(rk_features)
@@ -96,9 +97,12 @@ def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
     # df["spread_prop1_4"] = spread
     # Add Redlich-Kister interaction features
     rk_features = add_redlich_kister_features(df)
+    # rk_columns = [f"rk_pair{i}_{j}_prop{p}_term{t}" 
+    #               for i in range(5) for j in range(i+1,5) 
+    #               for p in range(1,11) for t in range(3)]
     rk_columns = [f"rk_pair{i}_{j}_prop{p}_term{t}" 
                   for i in range(5) for j in range(i+1,5) 
-                  for p in range(1,11) for t in range(3)]
+                  for p in range(1,11) for t in range(1)]
     
     rk_df = pd.DataFrame(rk_features, columns=rk_columns, index=df.index)
     df = pd.concat([df, rk_df], axis=1)
@@ -217,10 +221,10 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
                 sample_weights = None
                 
             cat = CatBoostRegressor(
-                iterations=1800, learning_rate=0.058523971203063255, depth=6,
-                l2_leaf_reg=7.242384577080066, early_stopping_rounds=100,
+                iterations=2000, learning_rate=0.03169715332510228, depth=4,
+                l2_leaf_reg=1.3737612982972793, early_stopping_rounds=150,
                 loss_function="RMSE",  # Use standard MSE objective
-                eval_metric="RMSE",    # Use RMSE metric
+                eval_metric="MAPE",    # Use RMSE metric
                 random_seed=SEED, task_type=("GPU" if is_gpu else "CPU"),
                 od_type="Iter", verbose=False)
             cat.fit(X_tr, y_tr[:, t], 

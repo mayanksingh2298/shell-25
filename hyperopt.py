@@ -95,10 +95,11 @@ def load_data():
                     
                     # Redlich-Kister excess terms
                     excess_0 = xi * xj * (pi - pj)  # A₀ term
-                    excess_1 = xi * xj * (xi - xj) * (pi - pj)  # A₁ term  
-                    excess_2 = xi * xj * (xi - xj)**2 * (pi - pj)  # A₂ term
+                    # excess_1 = xi * xj * (xi - xj) * (pi - pj)  # A₁ term  
+                    # excess_2 = xi * xj * (xi - xj)**2 * (pi - pj)  # A₂ term
                     
-                    rk_features.extend([excess_0, excess_1, excess_2])
+                    # rk_features.extend([excess_0, excess_1, excess_2])
+                    rk_features.extend([excess_0])
 
         
         return np.column_stack(rk_features)
@@ -127,7 +128,8 @@ def load_data():
         rk_features = add_redlich_kister_features(df)
         rk_columns = [f"rk_pair{i}_{j}_prop{p}_term{t}" 
                     for i in range(5) for j in range(i+1,5) 
-                    for p in range(1,11) for t in range(3)]
+                    # for p in range(1,11) for t in range(3)]
+                    for p in range(1,11) for t in range(1)]
         
         rk_df = pd.DataFrame(rk_features, columns=rk_columns, index=df.index)
         df = pd.concat([df, rk_df], axis=1)
