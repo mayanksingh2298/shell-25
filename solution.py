@@ -6,19 +6,35 @@ from sklearn.linear_model import Ridge
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.neural_network import MLPRegressor
+from sklearn.ensemble import RandomForestRegressor, ExtraTreesRegressor
+from sklearn.svm import SVR
 from xgboost import XGBRegressor
 from lightgbm import LGBMRegressor
 from catboost import CatBoostRegressor
 from tqdm import tqdm
+from scipy.optimize import minimize
+import torch
+from utils import train_custom_mlp, optimize_predictions_for_mape, weighted_mse_objective, mse_objective
 
+# Set torch to use single thread to avoid segmentation faults
+torch.set_num_threads(1)
+
+use_lgbm          = False      # include LightGBM?
 # ───────── FLAGS ─────────
 is_gpu            = False     # True → GPU trees & CatBoost
-is_mlp_enabled    = True     # include MLP branch?
+use_xgb           = True      # include XGBoost?
+use_cat           = True      # include CatBoost?
+use_rf            = True      # include Random Forest?
+use_et            = True      # include Extra Trees?
+use_svr           = True      # include SVR?
+is_mlp_enabled    = True      # include MLP branch?
+use_weights_in_loss = False    # True → weighted MSE (1/|y| weights), False → standard MSE
 remove_anomalies  = False
 add_physics_feats = True      # weighted-mean/var + spread features
-N_SPLITS, SEED    = 20, 42
+N_SPLITS, SEED    = 5, 42
 
 # ───────── LOAD DATA ─────────
+# train_df = pd.read_csv("train_head.csv")
 train_df = pd.read_csv("train.csv")
 test_df  = pd.read_csv("test.csv")
 
@@ -77,12 +93,24 @@ n_train, n_test = X.shape[0], X_test.shape[0]
 # ───────── CV PREP ─────────
 kf = KFold(n_splits=N_SPLITS, shuffle=True, random_state=SEED)
 
-oof_xgb = np.zeros((n_train, n_tgt))
-oof_lgb = np.zeros((n_train, n_tgt))
-oof_cat = np.zeros((n_train, n_tgt))
-test_xgb = np.zeros((n_test, n_tgt))
-test_lgb = np.zeros((n_test, n_tgt))
-test_cat = np.zeros((n_test, n_tgt))
+if use_xgb:
+    oof_xgb = np.zeros((n_train, n_tgt))
+    test_xgb = np.zeros((n_test, n_tgt))
+if use_lgbm:
+    oof_lgb = np.zeros((n_train, n_tgt))
+    test_lgb = np.zeros((n_test, n_tgt))
+if use_cat:
+    oof_cat = np.zeros((n_train, n_tgt))
+    test_cat = np.zeros((n_test, n_tgt))
+if use_rf:
+    oof_rf = np.zeros((n_train, n_tgt))
+    test_rf = np.zeros((n_test, n_tgt))
+if use_et:
+    oof_et = np.zeros((n_train, n_tgt))
+    test_et = np.zeros((n_test, n_tgt))
+if use_svr:
+    oof_svr = np.zeros((n_train, n_tgt))
+    test_svr = np.zeros((n_test, n_tgt))
 if is_mlp_enabled:
     oof_mlp  = np.zeros((n_train, n_tgt))
     test_mlp = np.zeros((n_test,  n_tgt))
@@ -97,66 +125,200 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
     for t in tqdm(range(n_tgt), total=n_tgt, desc="Targets", leave=False):
 
         # XGBoost
-        xgb = XGBRegressor(
-            n_estimators=1000, learning_rate=0.05, max_depth=8,
-            subsample=0.8, colsample_bytree=0.8,
-            device=("cuda" if is_gpu else "cpu"),
-            eval_metric="mae", random_state=SEED, early_stopping_rounds=200)
-        xgb.fit(X_tr, y_tr[:, t],
-                eval_set=[(X_val, y_val[:, t])])
-        oof_xgb[val_idx, t] = xgb.predict(X_val)
-        test_xgb[:, t]     += xgb.predict(X_test) / N_SPLITS
+        if use_xgb:
+            # Select custom objective based on use_weights_in_loss flag
+            custom_obj = weighted_mse_objective if use_weights_in_loss else mse_objective
+            
+            xgb = XGBRegressor(
+                n_estimators=1000, learning_rate=0.05, max_depth=8,
+                subsample=0.8, colsample_bytree=0.8,
+                device=("cuda" if is_gpu else "cpu"),
+                objective=custom_obj,  # Use custom objective for weighted MSE or standard MSE
+                eval_metric="rmse",  # Use RMSE as evaluation metric for MSE-based objectives
+                random_state=SEED)
+            xgb.fit(X_tr, y_tr[:, t],
+                    eval_set=[(X_val, y_val[:, t])],
+                    verbose=False)
+            oof_xgb[val_idx, t] = xgb.predict(X_val)
+            test_xgb[:, t]     += xgb.predict(X_test) / N_SPLITS
+
+
 
         # LightGBM
-        lgb = LGBMRegressor(
-            n_estimators=2000, learning_rate=0.03, num_leaves=128,
-            feature_pre_filter=False, min_data_in_leaf=1, subsample=0.8,
-            colsample_bytree=0.8, random_state=SEED,
-            device=("gpu" if is_gpu else "cpu"), early_stopping_rounds=200)
-        lgb.fit(X_tr, y_tr[:, t],
-                eval_set=[(X_val, y_val[:, t])],
-                eval_metric="l1",)
-        oof_lgb[val_idx, t] = lgb.predict(X_val)
-        test_lgb[:, t]     += lgb.predict(X_test) / N_SPLITS
+        if use_lgbm:
+            # Calculate sample weights for weighted MSE
+            if use_weights_in_loss:
+                sample_weights = 1.0 / (np.abs(y_tr[:, t]) + 1e-8)
+                sample_weights = sample_weights / sample_weights.mean()  # Normalize
+            else:
+                sample_weights = None
+                
+            lgb = LGBMRegressor(
+                n_estimators=2000, learning_rate=0.03, num_leaves=128,
+                feature_pre_filter=False, min_data_in_leaf=1, subsample=0.8,
+                colsample_bytree=0.8, random_state=SEED,
+                device=("gpu" if is_gpu else "cpu"),
+                objective="regression",  # Use standard MSE objective
+                metric="rmse")           # Use RMSE metric
+            lgb.fit(X_tr, y_tr[:, t],
+                    eval_set=[(X_val, y_val[:, t])],
+                    eval_metric="rmse",
+                    sample_weight=sample_weights,)
+            oof_lgb[val_idx, t] = lgb.predict(X_val)
+            test_lgb[:, t]     += lgb.predict(X_test) / N_SPLITS
+
 
         # CatBoost
-        cat = CatBoostRegressor(
-            iterations=1500, learning_rate=0.03, depth=8,
-            l2_leaf_reg=3, loss_function="MAE", eval_metric="MAE",
-            random_seed=SEED, task_type=("GPU" if is_gpu else "CPU"),
-            od_type="Iter", od_wait=200)
-        cat.fit(X_tr, y_tr[:, t], eval_set=(X_val, y_val[:, t]))
-        oof_cat[val_idx, t] = cat.predict(X_val)
-        test_cat[:, t]     += cat.predict(X_test) / N_SPLITS
+        if use_cat:
+            # Calculate sample weights for weighted MSE
+            if use_weights_in_loss:
+                sample_weights = 1.0 / (np.abs(y_tr[:, t]) + 1e-8)
+                sample_weights = sample_weights / sample_weights.mean()  # Normalize
+            else:
+                sample_weights = None
+                
+            cat = CatBoostRegressor(
+                iterations=1500, learning_rate=0.03, depth=8,
+                l2_leaf_reg=3, 
+                loss_function="RMSE",  # Use standard MSE objective
+                eval_metric="RMSE",    # Use RMSE metric
+                random_seed=SEED, task_type=("GPU" if is_gpu else "CPU"),
+                od_type="Iter", verbose=False)
+            cat.fit(X_tr, y_tr[:, t], 
+                    eval_set=(X_val, y_val[:, t]),
+                    sample_weight=sample_weights)
+            oof_cat[val_idx, t] = cat.predict(X_val)
+            test_cat[:, t]     += cat.predict(X_test) / N_SPLITS
 
-    # single MLP per fold
+        # Random Forest
+        if use_rf:
+            # Calculate sample weights for weighted MSE
+            if use_weights_in_loss:
+                sample_weights = 1.0 / (np.abs(y_tr[:, t]) + 1e-8)
+                sample_weights = sample_weights / sample_weights.mean()  # Normalize
+            else:
+                sample_weights = None
+                
+            rf = RandomForestRegressor(
+                n_estimators=500, max_depth=12, min_samples_split=5,
+                min_samples_leaf=2, random_state=SEED, n_jobs=-1)
+            rf.fit(X_tr, y_tr[:, t], sample_weight=sample_weights)
+            oof_rf[val_idx, t] = rf.predict(X_val)
+            test_rf[:, t]     += rf.predict(X_test) / N_SPLITS
+
+        # Extra Trees
+        if use_et:
+            # Calculate sample weights for weighted MSE
+            if use_weights_in_loss:
+                sample_weights = 1.0 / (np.abs(y_tr[:, t]) + 1e-8)
+                sample_weights = sample_weights / sample_weights.mean()  # Normalize
+            else:
+                sample_weights = None
+                
+            et = ExtraTreesRegressor(
+                n_estimators=500, max_depth=12, min_samples_split=5,
+                min_samples_leaf=2, random_state=SEED, n_jobs=-1)
+            et.fit(X_tr, y_tr[:, t], sample_weight=sample_weights)
+            oof_et[val_idx, t] = et.predict(X_val)
+            test_et[:, t]     += et.predict(X_test) / N_SPLITS
+
+        # SVR
+        if use_svr:
+            # For SVR, we need to scale the features first
+            scaler = StandardScaler()
+            X_tr_scaled = scaler.fit_transform(X_tr)
+            X_val_scaled = scaler.transform(X_val)
+            X_test_scaled = scaler.transform(X_test)
+            
+            # Calculate sample weights for weighted MSE
+            if use_weights_in_loss:
+                sample_weights = 1.0 / (np.abs(y_tr[:, t]) + 1e-8)
+                sample_weights = sample_weights / sample_weights.mean()  # Normalize
+            else:
+                sample_weights = None
+                
+            svr = SVR(kernel='rbf', C=1.0, gamma='scale', epsilon=0.1)
+            svr.fit(X_tr_scaled, y_tr[:, t], sample_weight=sample_weights)
+            oof_svr[val_idx, t] = svr.predict(X_val_scaled)
+            test_svr[:, t]     += svr.predict(X_test_scaled) / N_SPLITS
+
+
+    # single MLP per fold with custom loss (weighted MSE or standard MSE)
     if is_mlp_enabled:
-        mlp = Pipeline([("scale", StandardScaler()),
-                        ("mlp", MLPRegressor(
-                            hidden_layer_sizes=(128, 64),
-                            activation="relu",
-                            learning_rate_init=0.01,
-                            max_iter=500,
-                            early_stopping=True,
-                            n_iter_no_change=20,
-                            random_state=SEED))])
-        mlp.fit(X_tr, y_tr)
-        oof_mlp[val_idx, :] = mlp.predict(X_val)
-        test_mlp[:, :]     += mlp.predict(X_test) / N_SPLITS
+        # Train custom MLP with appropriate loss function
+        model, scaler = train_custom_mlp(X_tr, y_tr, X_val, y_val, use_weights_in_loss=use_weights_in_loss, device='cpu')
+        
+        # Make predictions
+        model.eval()
+        with torch.no_grad():
+            # OOF predictions
+            X_val_scaled = scaler.transform(X_val)
+            X_val_tensor = torch.FloatTensor(X_val_scaled)
+            oof_mlp[val_idx, :] = model(X_val_tensor).numpy()
+            
+            # Test predictions
+            X_test_scaled = scaler.transform(X_test)
+            X_test_tensor = torch.FloatTensor(X_test_scaled)
+            test_mlp[:, :] += model(X_test_tensor).numpy() / N_SPLITS
+
+        print(f"Fold {fold} MLP MAPE: {mean_absolute_percentage_error(y_val, oof_mlp[val_idx, :]):.4f}")
+    
+    if use_xgb:
+        print(f"Fold {fold} XGB MAPE: {mean_absolute_percentage_error(y_val, oof_xgb[val_idx, :]):.4f}")
+    if use_lgbm:
+        print(f"Fold {fold} LGB MAPE: {mean_absolute_percentage_error(y_val, oof_lgb[val_idx, :]):.4f}")
+    if use_cat:
+        print(f"Fold {fold} CAT MAPE: {mean_absolute_percentage_error(y_val, oof_cat[val_idx, :]):.4f}")
+    if use_rf:
+        print(f"Fold {fold} RF MAPE: {mean_absolute_percentage_error(y_val, oof_rf[val_idx, :]):.4f}")
+    if use_et:
+        print(f"Fold {fold} ET MAPE: {mean_absolute_percentage_error(y_val, oof_et[val_idx, :]):.4f}")
+    if use_svr:
+        print(f"Fold {fold} SVR MAPE: {mean_absolute_percentage_error(y_val, oof_svr[val_idx, :]):.4f}")
 
 # ───────── CV METRICS ─────────
 print("\nOOF MAPE")
-print(" XGB :", mean_absolute_percentage_error(y, oof_xgb))
-print(" LGB :", mean_absolute_percentage_error(y, oof_lgb))
-print(" CAT :", mean_absolute_percentage_error(y, oof_cat))
+if use_xgb:
+    print(" XGB :", mean_absolute_percentage_error(y, oof_xgb))
+if use_lgbm:
+    print(" LGB :", mean_absolute_percentage_error(y, oof_lgb))
+if use_cat:
+    print(" CAT :", mean_absolute_percentage_error(y, oof_cat))
+if use_rf:
+    print(" RF  :", mean_absolute_percentage_error(y, oof_rf))
+if use_et:
+    print(" ET  :", mean_absolute_percentage_error(y, oof_et))
+if use_svr:
+    print(" SVR :", mean_absolute_percentage_error(y, oof_svr))
 if is_mlp_enabled:
     print(" MLP :", mean_absolute_percentage_error(y, oof_mlp))
 
 # ───────── STACKING ─────────
 final_pred = np.zeros((n_test, n_tgt))
+oof_ensemble = np.zeros((n_train, n_tgt))  # for ensemble MAPE calculation
+
 for t in range(n_tgt):
-    features_train = [oof_xgb[:, t], oof_lgb[:, t], oof_cat[:, t]]
-    features_test  = [test_xgb[:, t], test_lgb[:, t], test_cat[:, t]]
+    features_train = []
+    features_test = []
+    
+    if use_xgb:
+        features_train.append(oof_xgb[:, t])
+        features_test.append(test_xgb[:, t])
+    if use_lgbm:
+        features_train.append(oof_lgb[:, t])
+        features_test.append(test_lgb[:, t])
+    if use_cat:
+        features_train.append(oof_cat[:, t])
+        features_test.append(test_cat[:, t])
+    if use_rf:
+        features_train.append(oof_rf[:, t])
+        features_test.append(test_rf[:, t])
+    if use_et:
+        features_train.append(oof_et[:, t])
+        features_test.append(test_et[:, t])
+    if use_svr:
+        features_train.append(oof_svr[:, t])
+        features_test.append(test_svr[:, t])
     if is_mlp_enabled:
         features_train.append(oof_mlp[:, t])
         features_test.append(test_mlp[:, t])
@@ -165,11 +327,55 @@ for t in range(n_tgt):
     meta_test  = np.column_stack(features_test)
     final_ridge_model = Ridge(alpha=1.0).fit(meta_train, y[:, t])
     final_pred[:, t] = final_ridge_model.predict(meta_test)
+    oof_ensemble[:, t] = final_ridge_model.predict(meta_train)  # ensemble OOF predictions
+    
+    
+    # # TESTING
+    # final_pred[:, t] = test_cat[:, t]
+
+# Calculate ensemble MAPE/MAE before optimization
+ensemble_metric_before = mean_absolute_percentage_error(y, oof_ensemble)
+print(f"\nENSEMBLE MAPE: {ensemble_metric_before:.4f}")
+
+# Initialize final predictions
+# if use_mape:
+# print("Optimizing ensemble predictions for MAPE...")
+
+# Optimize ensemble OOF predictions for MAPE calculation
+# oof_ensemble_optimized = oof_ensemble.copy()
+# final_pred_optimized = final_pred.copy()
+
+# Using this decreases score
+# for t in range(n_tgt):
+#     scale_factor = optimize_predictions_for_mape(oof_ensemble[:, t], y[:, t])
+#     oof_ensemble_optimized[:, t] *= scale_factor
+#     print(f"Target {t+1}: Scale factor = {scale_factor:.4f}")
+    
+#     # Apply the same optimization to final test predictions
+#     final_pred_optimized[:, t] *= scale_factor
+
+# # Calculate optimized ensemble MAPE
+# ensemble_metric_after = mean_absolute_percentage_error(y, oof_ensemble_optimized)
+# print(f"\nENSEMBLE MAPE (after optimization): {ensemble_metric_after:.4f}")
+# print(f"MAPE improvement: {((ensemble_metric_before - ensemble_metric_after) / ensemble_metric_before * 100):.2f}%")
+# else:
+#     # When using MAE, no post-processing optimization is needed
+#     print("\nUsing MAE - no post-processing optimization applied")
+#     oof_ensemble_optimized = oof_ensemble.copy()
+#     final_pred_optimized = final_pred.copy()
 
 # ───────── SUBMISSION ─────────
+# fname = "submission.csv"
+# pd.DataFrame(final_pred_optimized,
+#              columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
+#             ).assign(ID=test_ids).to_csv(fname, index=False)
+# print(f"\nSaved {fname}")
+# print(pd.read_csv(fname).head())
+
+
 fname = "submission.csv"
 pd.DataFrame(final_pred,
              columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
             ).assign(ID=test_ids).to_csv(fname, index=False)
-print(f"\nSaved {fname}")
+print(f"\nSaved {fname} (pre-optimized)")
 print(pd.read_csv(fname).head())
