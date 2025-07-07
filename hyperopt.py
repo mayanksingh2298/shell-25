@@ -5,7 +5,7 @@ import json
 import os
 import logging
 import datetime
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import train_test_split, KFold
 from sklearn.metrics import mean_absolute_percentage_error
 from xgboost import XGBRegressor
 from lightgbm import LGBMRegressor
@@ -24,7 +24,7 @@ warnings.filterwarnings('ignore')
 
 # Constants
 SEED = 42
-TEST_SIZE = 0.2  # Use 80% for training, 20% for validation
+N_FOLDS = 5  # Number of folds for cross-validation
 N_TRIALS = 50  # Number of trials for each model optimization
 PARAMS_DIR = "params"
 LOGS_DIR = "logs"
@@ -140,20 +140,16 @@ def load_data():
     # Split features/targets
     feature_cols = train_df.columns[:55]
     blend_cols = [c for c in train_df.columns if c.startswith("BlendProperty")]
-    extra_cols = [c for c in train_df.columns if c.startswith(("wmean_", "wvar_", "spread_"))]
+    extra_cols = [c for c in train_df.columns if c.startswith(("wmean_", "wvar_", "spread_", "rk_"))]
     all_cols = list(feature_cols) + extra_cols
     
     X = train_df[all_cols].to_numpy()
     y = train_df[blend_cols].to_numpy()
     
-    # Split into train and validation sets
-    X_train, X_val, y_train, y_val = train_test_split(
-        X, y, test_size=TEST_SIZE, random_state=SEED
-    )
+    print(f"Full dataset: X shape={X.shape}, y shape={y.shape}")
+    print(f"Will use {N_FOLDS}-fold cross-validation for hyperparameter optimization")
     
-    print(f"Training data: {X_train.shape}, Validation data: {X_val.shape}")
-    
-    return X_train, X_val, y_train, y_val
+    return X, y
 
 # Save parameters to JSON
 def save_params(filename, params, logger=None):
@@ -197,7 +193,7 @@ def log_trial_callback(study, trial, logger):
     return
 
 # XGBoost optimization
-def optimize_xgb(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
+def optimize_xgb(X, y, use_weights_in_loss=True):
     # Setup logger
     logger = setup_logger("xgb", use_weights_in_loss)
     logger.info("Optimizing XGBoost...")
@@ -218,37 +214,49 @@ def optimize_xgb(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
         
         logger.info(f"Trial {trial.number}: Testing parameters {params}")
         
-        # Train and evaluate for each target
-        target_scores = []
-        for t in range(y_train.shape[1]):
-            # Create model
-            model = XGBRegressor(**params)
-            
-            # Sample weights for weighted MSE if enabled
-            if use_weights_in_loss:
-                sample_weights = 1.0 / (np.abs(y_train[:, t]) + 1e-8)
-                sample_weights = sample_weights / sample_weights.mean()
-            else:
-                sample_weights = None
-            
-            # Fit model
-            model.fit(
-                X_train, y_train[:, t],
-                sample_weight=sample_weights,
-                eval_set=[(X_val, y_val[:, t])],
-                verbose=False
-            )
-            
-            # Predict and evaluate
-            y_pred = model.predict(X_val)
-            mape = mean_absolute_percentage_error(y_val[:, t], y_pred)
-            target_scores.append(mape)
-            logger.debug(f"Target {t+1} MAPE: {mape:.4f}")
+        # 5-fold cross-validation
+        kf = KFold(n_splits=N_FOLDS, shuffle=True, random_state=SEED)
+        cv_scores = []
         
-        # Return average MAPE across all targets
-        avg_mape = np.mean(target_scores)
-        logger.info(f"Trial {trial.number} average MAPE: {avg_mape:.4f}")
-        return avg_mape
+        for fold, (train_idx, val_idx) in enumerate(kf.split(X)):
+            X_train_fold, X_val_fold = X[train_idx], X[val_idx]
+            y_train_fold, y_val_fold = y[train_idx], y[val_idx]
+            
+            # Train and evaluate for each target
+            fold_target_scores = []
+            for t in range(y.shape[1]):
+                # Create model
+                model = XGBRegressor(**params)
+                
+                # Sample weights for weighted MSE if enabled
+                if use_weights_in_loss:
+                    sample_weights = 1.0 / (np.abs(y_train_fold[:, t]) + 1e-8)
+                    sample_weights = sample_weights / sample_weights.mean()
+                else:
+                    sample_weights = None
+                
+                # Fit model
+                model.fit(
+                    X_train_fold, y_train_fold[:, t],
+                    sample_weight=sample_weights,
+                    eval_set=[(X_val_fold, y_val_fold[:, t])],
+                    verbose=False
+                )
+                
+                # Predict and evaluate
+                y_pred = model.predict(X_val_fold)
+                mape = mean_absolute_percentage_error(y_val_fold[:, t], y_pred)
+                fold_target_scores.append(mape)
+            
+            # Average MAPE across targets for this fold
+            fold_avg_mape = np.mean(fold_target_scores)
+            cv_scores.append(fold_avg_mape)
+            logger.debug(f"Fold {fold+1} average MAPE: {fold_avg_mape:.4f}")
+        
+        # Return average MAPE across all folds
+        avg_cv_mape = np.mean(cv_scores)
+        logger.info(f"Trial {trial.number} CV average MAPE: {avg_cv_mape:.4f}")
+        return avg_cv_mape
     
     # Create and run study
     study = optuna.create_study(direction='minimize')
@@ -267,7 +275,7 @@ def optimize_xgb(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
     return best_params
 
 # LightGBM optimization
-def optimize_lgbm(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
+def optimize_lgbm(X, y, use_weights_in_loss=True):
     # Setup logger
     logger = setup_logger("lgbm", use_weights_in_loss)
     logger.info("Optimizing LightGBM...")
@@ -289,37 +297,49 @@ def optimize_lgbm(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
             'feature_pre_filter': False
         }
         
-        # Train and evaluate for each target
-        target_scores = []
-        for t in range(y_train.shape[1]):
-            # Create model
-            model = LGBMRegressor(**params)
-            
-            # Sample weights for weighted MSE if enabled
-            if use_weights_in_loss:
-                sample_weights = 1.0 / (np.abs(y_train[:, t]) + 1e-8)
-                sample_weights = sample_weights / sample_weights.mean()
-            else:
-                sample_weights = None
-            
-            # Fit model
-            model.fit(
-                X_train, y_train[:, t],
-                sample_weight=sample_weights,
-                eval_set=[(X_val, y_val[:, t])],
-                early_stopping_rounds=50,
-                verbose=False
-            )
-            
-            # Predict and evaluate
-            y_pred = model.predict(X_val)
-            mape = mean_absolute_percentage_error(y_val[:, t], y_pred)
-            target_scores.append(mape)
+        # 5-fold cross-validation
+        kf = KFold(n_splits=N_FOLDS, shuffle=True, random_state=SEED)
+        cv_scores = []
         
-        # Return average MAPE across all targets
-        avg_mape = np.mean(target_scores)
-        logger.info(f"Trial average MAPE: {avg_mape:.4f}")
-        return avg_mape
+        for fold, (train_idx, val_idx) in enumerate(kf.split(X)):
+            X_train_fold, X_val_fold = X[train_idx], X[val_idx]
+            y_train_fold, y_val_fold = y[train_idx], y[val_idx]
+            
+            # Train and evaluate for each target
+            fold_target_scores = []
+            for t in range(y.shape[1]):
+                # Create model
+                model = LGBMRegressor(**params)
+                
+                # Sample weights for weighted MSE if enabled
+                if use_weights_in_loss:
+                    sample_weights = 1.0 / (np.abs(y_train_fold[:, t]) + 1e-8)
+                    sample_weights = sample_weights / sample_weights.mean()
+                else:
+                    sample_weights = None
+                
+                # Fit model
+                model.fit(
+                    X_train_fold, y_train_fold[:, t],
+                    sample_weight=sample_weights,
+                    eval_set=[(X_val_fold, y_val_fold[:, t])],
+                    early_stopping_rounds=50,
+                    verbose=False
+                )
+                
+                # Predict and evaluate
+                y_pred = model.predict(X_val_fold)
+                mape = mean_absolute_percentage_error(y_val_fold[:, t], y_pred)
+                fold_target_scores.append(mape)
+            
+            # Average MAPE across targets for this fold
+            fold_avg_mape = np.mean(fold_target_scores)
+            cv_scores.append(fold_avg_mape)
+        
+        # Return average MAPE across all folds
+        avg_cv_mape = np.mean(cv_scores)
+        logger.info(f"Trial {trial.number} CV average MAPE: {avg_cv_mape:.4f}")
+        return avg_cv_mape
     
     # Create and run study
     study = optuna.create_study(direction='minimize')
@@ -335,7 +355,7 @@ def optimize_lgbm(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
     return best_params
 
 # CatBoost optimization
-def optimize_catboost(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
+def optimize_catboost(X, y, use_weights_in_loss=True):
     # Setup logger
     logger = setup_logger("catboost", use_weights_in_loss)
     logger.info("Optimizing CatBoost...")
@@ -357,37 +377,49 @@ def optimize_catboost(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
         
         logger.info(f"Trial {trial.number}: Testing parameters {params}")
         
-        # Train and evaluate for each target
-        target_scores = []
-        for t in range(y_train.shape[1]):
-            # Create model
-            model = CatBoostRegressor(**params)
-            
-            # Sample weights for weighted MSE if enabled
-            if use_weights_in_loss:
-                sample_weights = 1.0 / (np.abs(y_train[:, t]) + 1e-8)
-                sample_weights = sample_weights / sample_weights.mean()
-            else:
-                sample_weights = None
-            
-            # Fit model
-            model.fit(
-                X_train, y_train[:, t],
-                sample_weight=sample_weights,
-                eval_set=(X_val, y_val[:, t]),
-                verbose=False
-            )
-            
-            # Predict and evaluate
-            y_pred = model.predict(X_val)
-            mape = mean_absolute_percentage_error(y_val[:, t], y_pred)
-            target_scores.append(mape)
-            logger.debug(f"Target {t+1} MAPE: {mape:.4f}")
+        # 5-fold cross-validation
+        kf = KFold(n_splits=N_FOLDS, shuffle=True, random_state=SEED)
+        cv_scores = []
         
-        # Return average MAPE across all targets
-        avg_mape = np.mean(target_scores)
-        logger.info(f"Trial {trial.number} average MAPE: {avg_mape:.4f}")
-        return avg_mape
+        for fold, (train_idx, val_idx) in enumerate(kf.split(X)):
+            X_train_fold, X_val_fold = X[train_idx], X[val_idx]
+            y_train_fold, y_val_fold = y[train_idx], y[val_idx]
+            
+            # Train and evaluate for each target
+            fold_target_scores = []
+            for t in range(y.shape[1]):
+                # Create model
+                model = CatBoostRegressor(**params)
+                
+                # Sample weights for weighted MSE if enabled
+                if use_weights_in_loss:
+                    sample_weights = 1.0 / (np.abs(y_train_fold[:, t]) + 1e-8)
+                    sample_weights = sample_weights / sample_weights.mean()
+                else:
+                    sample_weights = None
+                
+                # Fit model
+                model.fit(
+                    X_train_fold, y_train_fold[:, t],
+                    sample_weight=sample_weights,
+                    eval_set=(X_val_fold, y_val_fold[:, t]),
+                    verbose=False
+                )
+                
+                # Predict and evaluate
+                y_pred = model.predict(X_val_fold)
+                mape = mean_absolute_percentage_error(y_val_fold[:, t], y_pred)
+                fold_target_scores.append(mape)
+            
+            # Average MAPE across targets for this fold
+            fold_avg_mape = np.mean(fold_target_scores)
+            cv_scores.append(fold_avg_mape)
+            logger.debug(f"Fold {fold+1} average MAPE: {fold_avg_mape:.4f}")
+        
+        # Return average MAPE across all folds
+        avg_cv_mape = np.mean(cv_scores)
+        logger.info(f"Trial {trial.number} CV average MAPE: {avg_cv_mape:.4f}")
+        return avg_cv_mape
     
     # Create and run study
     study = optuna.create_study(direction='minimize')
@@ -406,7 +438,7 @@ def optimize_catboost(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
     return best_params
 
 # Random Forest optimization
-def optimize_rf(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
+def optimize_rf(X, y, use_weights_in_loss=True):
     # Setup logger
     logger = setup_logger("rf", use_weights_in_loss)
     logger.info("Optimizing Random Forest...")
@@ -423,32 +455,44 @@ def optimize_rf(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
         
         logger.info(f"Trial {trial.number}: Testing parameters {params}")
         
-        # Train and evaluate for each target
-        target_scores = []
-        for t in range(y_train.shape[1]):
-            # Create model
-            model = RandomForestRegressor(**params)
-            
-            # Sample weights for weighted MSE if enabled
-            if use_weights_in_loss:
-                sample_weights = 1.0 / (np.abs(y_train[:, t]) + 1e-8)
-                sample_weights = sample_weights / sample_weights.mean()
-            else:
-                sample_weights = None
-            
-            # Fit model
-            model.fit(X_train, y_train[:, t], sample_weight=sample_weights)
-            
-            # Predict and evaluate
-            y_pred = model.predict(X_val)
-            mape = mean_absolute_percentage_error(y_val[:, t], y_pred)
-            target_scores.append(mape)
-            logger.debug(f"Target {t+1} MAPE: {mape:.4f}")
+        # 5-fold cross-validation
+        kf = KFold(n_splits=N_FOLDS, shuffle=True, random_state=SEED)
+        cv_scores = []
         
-        # Return average MAPE across all targets
-        avg_mape = np.mean(target_scores)
-        logger.info(f"Trial {trial.number} average MAPE: {avg_mape:.4f}")
-        return avg_mape
+        for fold, (train_idx, val_idx) in enumerate(kf.split(X)):
+            X_train_fold, X_val_fold = X[train_idx], X[val_idx]
+            y_train_fold, y_val_fold = y[train_idx], y[val_idx]
+            
+            # Train and evaluate for each target
+            fold_target_scores = []
+            for t in range(y.shape[1]):
+                # Create model
+                model = RandomForestRegressor(**params)
+                
+                # Sample weights for weighted MSE if enabled
+                if use_weights_in_loss:
+                    sample_weights = 1.0 / (np.abs(y_train_fold[:, t]) + 1e-8)
+                    sample_weights = sample_weights / sample_weights.mean()
+                else:
+                    sample_weights = None
+                
+                # Fit model
+                model.fit(X_train_fold, y_train_fold[:, t], sample_weight=sample_weights)
+                
+                # Predict and evaluate
+                y_pred = model.predict(X_val_fold)
+                mape = mean_absolute_percentage_error(y_val_fold[:, t], y_pred)
+                fold_target_scores.append(mape)
+            
+            # Average MAPE across targets for this fold
+            fold_avg_mape = np.mean(fold_target_scores)
+            cv_scores.append(fold_avg_mape)
+            logger.debug(f"Fold {fold+1} average MAPE: {fold_avg_mape:.4f}")
+        
+        # Return average MAPE across all folds
+        avg_cv_mape = np.mean(cv_scores)
+        logger.info(f"Trial {trial.number} CV average MAPE: {avg_cv_mape:.4f}")
+        return avg_cv_mape
     
     # Create and run study
     study = optuna.create_study(direction='minimize')
@@ -466,7 +510,7 @@ def optimize_rf(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
     return best_params
 
 # Extra Trees optimization
-def optimize_et(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
+def optimize_et(X, y, use_weights_in_loss=True):
     # Setup logger
     logger = setup_logger("et", use_weights_in_loss)
     logger.info("Optimizing Extra Trees...")
@@ -483,32 +527,44 @@ def optimize_et(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
         
         logger.info(f"Trial {trial.number}: Testing parameters {params}")
         
-        # Train and evaluate for each target
-        target_scores = []
-        for t in range(y_train.shape[1]):
-            # Create model
-            model = ExtraTreesRegressor(**params)
-            
-            # Sample weights for weighted MSE if enabled
-            if use_weights_in_loss:
-                sample_weights = 1.0 / (np.abs(y_train[:, t]) + 1e-8)
-                sample_weights = sample_weights / sample_weights.mean()
-            else:
-                sample_weights = None
-            
-            # Fit model
-            model.fit(X_train, y_train[:, t], sample_weight=sample_weights)
-            
-            # Predict and evaluate
-            y_pred = model.predict(X_val)
-            mape = mean_absolute_percentage_error(y_val[:, t], y_pred)
-            target_scores.append(mape)
-            logger.debug(f"Target {t+1} MAPE: {mape:.4f}")
+        # 5-fold cross-validation
+        kf = KFold(n_splits=N_FOLDS, shuffle=True, random_state=SEED)
+        cv_scores = []
         
-        # Return average MAPE across all targets
-        avg_mape = np.mean(target_scores)
-        logger.info(f"Trial {trial.number} average MAPE: {avg_mape:.4f}")
-        return avg_mape
+        for fold, (train_idx, val_idx) in enumerate(kf.split(X)):
+            X_train_fold, X_val_fold = X[train_idx], X[val_idx]
+            y_train_fold, y_val_fold = y[train_idx], y[val_idx]
+            
+            # Train and evaluate for each target
+            fold_target_scores = []
+            for t in range(y.shape[1]):
+                # Create model
+                model = ExtraTreesRegressor(**params)
+                
+                # Sample weights for weighted MSE if enabled
+                if use_weights_in_loss:
+                    sample_weights = 1.0 / (np.abs(y_train_fold[:, t]) + 1e-8)
+                    sample_weights = sample_weights / sample_weights.mean()
+                else:
+                    sample_weights = None
+                
+                # Fit model
+                model.fit(X_train_fold, y_train_fold[:, t], sample_weight=sample_weights)
+                
+                # Predict and evaluate
+                y_pred = model.predict(X_val_fold)
+                mape = mean_absolute_percentage_error(y_val_fold[:, t], y_pred)
+                fold_target_scores.append(mape)
+            
+            # Average MAPE across targets for this fold
+            fold_avg_mape = np.mean(fold_target_scores)
+            cv_scores.append(fold_avg_mape)
+            logger.debug(f"Fold {fold+1} average MAPE: {fold_avg_mape:.4f}")
+        
+        # Return average MAPE across all folds
+        avg_cv_mape = np.mean(cv_scores)
+        logger.info(f"Trial {trial.number} CV average MAPE: {avg_cv_mape:.4f}")
+        return avg_cv_mape
     
     # Create and run study
     study = optuna.create_study(direction='minimize')
@@ -526,7 +582,7 @@ def optimize_et(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
     return best_params
 
 # SVR optimization
-def optimize_svr(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
+def optimize_svr(X, y, use_weights_in_loss=True):
     # Setup logger
     logger = setup_logger("svr", use_weights_in_loss)
     logger.info("Optimizing SVR...")
@@ -541,37 +597,49 @@ def optimize_svr(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
         
         logger.info(f"Trial {trial.number}: Testing parameters {params}")
         
-        # Scale features (required for SVR)
-        scaler = StandardScaler()
-        X_train_scaled = scaler.fit_transform(X_train)
-        X_val_scaled = scaler.transform(X_val)
+        # 5-fold cross-validation
+        kf = KFold(n_splits=N_FOLDS, shuffle=True, random_state=SEED)
+        cv_scores = []
         
-        # Train and evaluate for each target
-        target_scores = []
-        for t in range(y_train.shape[1]):
-            # Create model
-            model = SVR(**params)
+        for fold, (train_idx, val_idx) in enumerate(kf.split(X)):
+            X_train_fold, X_val_fold = X[train_idx], X[val_idx]
+            y_train_fold, y_val_fold = y[train_idx], y[val_idx]
             
-            # Sample weights for weighted MSE if enabled
-            if use_weights_in_loss:
-                sample_weights = 1.0 / (np.abs(y_train[:, t]) + 1e-8)
-                sample_weights = sample_weights / sample_weights.mean()
-            else:
-                sample_weights = None
+            # Scale features (required for SVR)
+            scaler = StandardScaler()
+            X_train_scaled = scaler.fit_transform(X_train_fold)
+            X_val_scaled = scaler.transform(X_val_fold)
             
-            # Fit model
-            model.fit(X_train_scaled, y_train[:, t], sample_weight=sample_weights)
+            # Train and evaluate for each target
+            fold_target_scores = []
+            for t in range(y.shape[1]):
+                # Create model
+                model = SVR(**params)
+                
+                # Sample weights for weighted MSE if enabled
+                if use_weights_in_loss:
+                    sample_weights = 1.0 / (np.abs(y_train_fold[:, t]) + 1e-8)
+                    sample_weights = sample_weights / sample_weights.mean()
+                else:
+                    sample_weights = None
+                
+                # Fit model
+                model.fit(X_train_scaled, y_train_fold[:, t], sample_weight=sample_weights)
+                
+                # Predict and evaluate
+                y_pred = model.predict(X_val_scaled)
+                mape = mean_absolute_percentage_error(y_val_fold[:, t], y_pred)
+                fold_target_scores.append(mape)
             
-            # Predict and evaluate
-            y_pred = model.predict(X_val_scaled)
-            mape = mean_absolute_percentage_error(y_val[:, t], y_pred)
-            target_scores.append(mape)
-            logger.debug(f"Target {t+1} MAPE: {mape:.4f}")
+            # Average MAPE across targets for this fold
+            fold_avg_mape = np.mean(fold_target_scores)
+            cv_scores.append(fold_avg_mape)
+            logger.debug(f"Fold {fold+1} average MAPE: {fold_avg_mape:.4f}")
         
-        # Return average MAPE across all targets
-        avg_mape = np.mean(target_scores)
-        logger.info(f"Trial {trial.number} average MAPE: {avg_mape:.4f}")
-        return avg_mape
+        # Return average MAPE across all folds
+        avg_cv_mape = np.mean(cv_scores)
+        logger.info(f"Trial {trial.number} CV average MAPE: {avg_cv_mape:.4f}")
+        return avg_cv_mape
     
     # Create and run study
     study = optuna.create_study(direction='minimize')
@@ -633,28 +701,13 @@ class WeightedMSELoss(nn.Module):
 
 
 # MLP optimization
-def optimize_mlp(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
+def optimize_mlp(X, y, use_weights_in_loss=True):
     # Setup logger
     logger = setup_logger("mlp", use_weights_in_loss)
     logger.info("Optimizing MLP...")
     
     # Set PyTorch to use single thread to avoid segmentation faults
     torch.set_num_threads(1)
-    
-    # Scale features
-    scaler = StandardScaler()
-    X_train_scaled = scaler.fit_transform(X_train)
-    X_val_scaled = scaler.transform(X_val)
-    
-    # Convert to PyTorch tensors
-    X_train_tensor = torch.FloatTensor(X_train_scaled)
-    y_train_tensor = torch.FloatTensor(y_train)
-    X_val_tensor = torch.FloatTensor(X_val_scaled)
-    y_val_tensor = torch.FloatTensor(y_val)
-    
-    # Create datasets and dataloaders
-    train_dataset = TensorDataset(X_train_tensor, y_train_tensor)
-    val_dataset = TensorDataset(X_val_tensor, y_val_tensor)
     
     def objective(trial: optuna.Trial):
         # Hyperparameters to optimize
@@ -676,70 +729,95 @@ def optimize_mlp(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
         
         logger.info(f"Trial {trial.number}: Testing parameters {params}")
         
-        # Create dataloaders with the trial's batch size
-        train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
-        val_loader = DataLoader(val_dataset, batch_size=batch_size)
+        # 5-fold cross-validation
+        kf = KFold(n_splits=N_FOLDS, shuffle=True, random_state=SEED)
+        cv_scores = []
         
-        # Create model
-        input_dim = X_train.shape[1]
-        output_dim = y_train.shape[1]
-        model = MLPModel(input_dim, hidden_layers, hidden_dim, output_dim, dropout_rate)
-        
-        # Select loss function
-        if use_weights_in_loss:
-            criterion = WeightedMSELoss()
-        else:
-            criterion = nn.MSELoss()
-        
-        # Use Adam optimizer
-        optimizer = optim.Adam(model.parameters(), lr=learning_rate, weight_decay=weight_decay)
-        
-        # Early stopping parameters
-        patience = 10
-        best_val_loss = float('inf')
-        counter = 0
-        
-        # Training loop
-        n_epochs = 100  # Maximum number of epochs
-        for epoch in range(n_epochs):
-            # Training
-            model.train()
-            for X_batch, y_batch in train_loader:
-                optimizer.zero_grad()
-                outputs = model(X_batch)
-                loss = criterion(outputs, y_batch)
-                loss.backward()
-                optimizer.step()
+        for fold, (train_idx, val_idx) in enumerate(kf.split(X)):
+            X_train_fold, X_val_fold = X[train_idx], X[val_idx]
+            y_train_fold, y_val_fold = y[train_idx], y[val_idx]
             
-            # Validation
-            model.eval()
-            val_losses = []
-            with torch.no_grad():
-                for X_batch, y_batch in val_loader:
-                    outputs = model(X_batch)
-                    val_loss = criterion(outputs, y_batch).item()
-                    val_losses.append(val_loss)
+            # Scale features
+            scaler = StandardScaler()
+            X_train_scaled = scaler.fit_transform(X_train_fold)
+            X_val_scaled = scaler.transform(X_val_fold)
             
-            avg_val_loss = np.mean(val_losses)
+            # Convert to PyTorch tensors
+            X_train_tensor = torch.FloatTensor(X_train_scaled)
+            y_train_tensor = torch.FloatTensor(y_train_fold)
+            X_val_tensor = torch.FloatTensor(X_val_scaled)
+            y_val_tensor = torch.FloatTensor(y_val_fold)
             
-            # Early stopping
-            if avg_val_loss < best_val_loss:
-                best_val_loss = avg_val_loss
-                counter = 0
+            # Create datasets and dataloaders
+            train_dataset = TensorDataset(X_train_tensor, y_train_tensor)
+            val_dataset = TensorDataset(X_val_tensor, y_val_tensor)
+            train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
+            val_loader = DataLoader(val_dataset, batch_size=batch_size)
+            
+            # Create model
+            input_dim = X.shape[1]
+            output_dim = y.shape[1]
+            model = MLPModel(input_dim, hidden_layers, hidden_dim, output_dim, dropout_rate)
+            
+            # Select loss function
+            if use_weights_in_loss:
+                criterion = WeightedMSELoss()
             else:
-                counter += 1
-                if counter >= patience:
-                    logger.debug(f"Early stopping at epoch {epoch}")
-                    break
+                criterion = nn.MSELoss()
+            
+            # Use Adam optimizer
+            optimizer = optim.Adam(model.parameters(), lr=learning_rate, weight_decay=weight_decay)
+            
+            # Early stopping parameters
+            patience = 10
+            best_val_loss = float('inf')
+            counter = 0
+            
+            # Training loop
+            n_epochs = 50  # Reduced for CV
+            for epoch in range(n_epochs):
+                # Training
+                model.train()
+                for X_batch, y_batch in train_loader:
+                    optimizer.zero_grad()
+                    outputs = model(X_batch)
+                    loss = criterion(outputs, y_batch)
+                    loss.backward()
+                    optimizer.step()
+                
+                # Validation
+                model.eval()
+                val_losses = []
+                with torch.no_grad():
+                    for X_batch, y_batch in val_loader:
+                        outputs = model(X_batch)
+                        val_loss = criterion(outputs, y_batch).item()
+                        val_losses.append(val_loss)
+                
+                avg_val_loss = np.mean(val_losses)
+                
+                # Early stopping
+                if avg_val_loss < best_val_loss:
+                    best_val_loss = avg_val_loss
+                    counter = 0
+                else:
+                    counter += 1
+                    if counter >= patience:
+                        break
+            
+            # Final evaluation - MAPE on validation set for this fold
+            model.eval()
+            with torch.no_grad():
+                y_pred = model(X_val_tensor).numpy()
+                fold_mape = mean_absolute_percentage_error(y_val_fold, y_pred)
+            
+            cv_scores.append(fold_mape)
+            logger.debug(f"Fold {fold+1} MAPE: {fold_mape:.4f}")
         
-        # Final evaluation - MAPE on validation set
-        model.eval()
-        with torch.no_grad():
-            y_pred = model(X_val_tensor).numpy()
-            mape = mean_absolute_percentage_error(y_val, y_pred)
-        
-        logger.info(f"Trial {trial.number} MAPE: {mape:.4f}")
-        return mape
+        # Return average MAPE across all folds
+        avg_cv_mape = np.mean(cv_scores)
+        logger.info(f"Trial {trial.number} CV average MAPE: {avg_cv_mape:.4f}")
+        return avg_cv_mape
     
     # Create and run study
     study = optuna.create_study(direction='minimize')
@@ -762,10 +840,9 @@ def run_optimization(use_weights_in_loss=True):
     main_logger = setup_logger("main", use_weights_in_loss)
     main_logger.info(f"Starting hyperparameter optimization with use_weights_in_loss={use_weights_in_loss}")
     
-    # Load data with train/test split
-    X_train, X_val, y_train, y_val = load_data()
-    main_logger.info(f"Data loaded: X_train shape={X_train.shape}, y_train shape={y_train.shape}")
-    main_logger.info(f"Validation data: X_val shape={X_val.shape}, y_val shape={y_val.shape}")
+    # Load data for cross-validation
+    X, y = load_data()
+    main_logger.info(f"Data loaded: X shape={X.shape}, y shape={y.shape}")
     
     # Optimize each model
     models_to_optimize = {
@@ -796,9 +873,9 @@ def run_optimization(use_weights_in_loss=True):
     
     # Run optimization for selected models
     for model_name in selected_models:
-        main_logger.info(f"Starting optimization for {model_name}")
+        main_logger.info(f"Starting {N_FOLDS}-fold CV optimization for {model_name}")
         optimize_func = models_to_optimize[model_name]
-        best_params = optimize_func(X_train, X_val, y_train, y_val, use_weights_in_loss)
+        best_params = optimize_func(X, y, use_weights_in_loss)
         
         # Save parameters
         weights_suffix = "_weighted" if use_weights_in_loss else ""

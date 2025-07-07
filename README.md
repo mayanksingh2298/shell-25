@@ -30,6 +30,7 @@ using only CAT + MLP -> 84.27
 using only CAT + MLP -> 86.51 (100 K fold)
 
 using only CAT + MLP + Redlich-Kister  A0 -> 85.93
+using XGB + RF + ET + SVR + CAT + MLP + Redlich-Kister  A0 -> 86.66
 using only CAT + MLP + Redlich-Kister  A0 (1000 K fold)-> ???
 
 

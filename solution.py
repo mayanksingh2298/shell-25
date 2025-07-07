@@ -22,16 +22,16 @@ torch.set_num_threads(1)
 use_lgbm          = False      # include LightGBM?
 # ───────── FLAGS ─────────
 is_gpu            = False     # True → GPU trees & CatBoost
-use_xgb           = False      # include XGBoost?
+use_xgb           = True      # include XGBoost?
 use_cat           = True      # include CatBoost?
-use_rf            = False      # include Random Forest?
-use_et            = False      # include Extra Trees?
-use_svr           = False      # include SVR?
+use_rf            = True      # include Random Forest?
+use_et            = True      # include Extra Trees?
+use_svr           = True      # include SVR?
 is_mlp_enabled    = True      # include MLP branch?
 use_weights_in_loss = False    # True → weighted MSE (1/|y| weights), False → standard MSE
 remove_anomalies  = False
 add_physics_feats = True      # weighted-mean/var + spread features
-N_SPLITS, SEED    = 1000, 42
+N_SPLITS, SEED    = 200, 42
 
 # ───────── LOAD DATA ─────────
 # train_df = pd.read_csv("train_head.csv")
