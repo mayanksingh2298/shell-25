@@ -22,22 +22,19 @@ true, false, true (using mae) kfold 10 -> 81.1
 true, false, true (using MSE) -> 82.15
 true, false, true (using wMSE) -> 81.82, 
 
-using only CAT -> 
+[physical features are alway on now and anomalies are off, K CV=5]
+
+using only CAT -> bad
 using only CAT + MLP + XGB  -> 82.32
+using only CAT + MLP -> 84.27
+using only CAT + MLP + Redlich-Kister -> ???
+using only CAT + MLP -> 86.51 (100 K fold)
+
+
 
 
 
 ---- Done ----
-
-2. optimize for MAPE and not MAE
-
-3. optimize for MSE or wMSE
-
-5. Add more diverse models:
-    Model diversity: All your tree models are quite similar - add more diverse models (SVR, Random Forest, etc.)
-
-3. How can I use optuna to search hyperparameters?
-
 4. advanced feature engineering:
     A. Feature Engineering (Highest Impact)
     Your current physics features are basic. Add more sophisticated ones:
@@ -47,9 +44,11 @@ using only CAT + MLP + XGB  -> 82.32
     Component dominance features: Which component has highest/lowest fraction
     Component property statistics: Min, max, std dev across components per property
 
+    Reilerg's something in chatgpt covo
 
+5. Look up catboost finetuning guide
 
-6. Improve stacking model: Ridge might not be optimal
+6. Optuma hyp finetuning to use cross validation
 
 
 

@@ -1,0 +1,8 @@
+{
+    "hidden_layers": 2,
+    "hidden_dim": 256,
+    "dropout_rate": 0.4598433168810216,
+    "learning_rate": 0.001867988633725838,
+    "batch_size": 64,
+    "weight_decay": 7.584569626908949e-05
+}

@@ -22,11 +22,11 @@ torch.set_num_threads(1)
 use_lgbm          = False      # include LightGBM?
 # ───────── FLAGS ─────────
 is_gpu            = False     # True → GPU trees & CatBoost
-use_xgb           = True      # include XGBoost?
+use_xgb           = False      # include XGBoost?
 use_cat           = True      # include CatBoost?
-use_rf            = True      # include Random Forest?
-use_et            = True      # include Extra Trees?
-use_svr           = True      # include SVR?
+use_rf            = False      # include Random Forest?
+use_et            = False      # include Extra Trees?
+use_svr           = False      # include SVR?
 is_mlp_enabled    = True      # include MLP branch?
 use_weights_in_loss = False    # True → weighted MSE (1/|y| weights), False → standard MSE
 remove_anomalies  = False
@@ -45,6 +45,35 @@ test_ids   = test_df.pop("ID").values
 test_feats = test_df.copy()          # keep a feature-only frame
 
 # ───────── FEATURE ENGINEERING ─────────
+def add_redlich_kister_features(df):
+    # Extract component fractions and properties
+    fractions = df[['Component1_fraction', 'Component2_fraction', 
+                   'Component3_fraction', 'Component4_fraction', 'Component5_fraction']].values
+    
+    # Property arrays for each component (10 properties × 5 components)
+    properties = df[[f"Component{c}_Property{p}" for p in range(1,11) for c in range(1,6)]]
+    properties = properties.values.reshape(-1, 10, 5).transpose(0, 2, 1)
+
+    rk_features = []
+    
+    # Binary interaction terms for all component pairs
+    for i in range(5):
+        for j in range(i+1, 5):
+            xi, xj = fractions[:, i], fractions[:, j]
+            
+            # For each property
+            for p in range(10):
+                pi, pj = properties[:, i, p], properties[:, j, p]
+                
+                # Redlich-Kister excess terms
+                excess_0 = xi * xj * (pi - pj)  # A₀ term
+                excess_1 = xi * xj * (xi - xj) * (pi - pj)  # A₁ term  
+                excess_2 = xi * xj * (xi - xj)**2 * (pi - pj)  # A₂ term
+                
+                rk_features.extend([excess_0, excess_1, excess_2])
+
+    
+    return np.column_stack(rk_features)
 def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
     frac_cols = df.columns[:5]                 # Component*_fraction
     # Build property columns in component-major order
@@ -65,6 +94,14 @@ def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
     # spread between Property1 & Property4 (index 0 & 3)
     # spread = (F[:, :, 0] * np.abs(P[:, :, 0] - P[:, :, 3])).sum(axis=1)
     # df["spread_prop1_4"] = spread
+    # Add Redlich-Kister interaction features
+    rk_features = add_redlich_kister_features(df)
+    rk_columns = [f"rk_pair{i}_{j}_prop{p}_term{t}" 
+                  for i in range(5) for j in range(i+1,5) 
+                  for p in range(1,11) for t in range(3)]
+    
+    rk_df = pd.DataFrame(rk_features, columns=rk_columns, index=df.index)
+    df = pd.concat([df, rk_df], axis=1)
 
     return df
 
@@ -80,13 +117,12 @@ if remove_anomalies:
 feature_cols = train_df.columns[:55]
 blend_cols   = [c for c in train_df.columns if c.startswith("BlendProperty")]
 extra_cols   = [c for c in train_df.columns
-                if c.startswith(("wmean_", "wvar_", "spread_"))]
+                if c.startswith(("wmean_", "wvar_", "spread_", "rk_"))]
 all_cols     = list(feature_cols) + (extra_cols if add_physics_feats else [])
 
 X      = train_df[all_cols].to_numpy()
 y      = train_df[blend_cols].to_numpy()
 X_test = test_feats[all_cols].to_numpy()
-
 n_tgt   = y.shape[1]
 n_train, n_test = X.shape[0], X_test.shape[0]
 
@@ -130,12 +166,15 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
             custom_obj = weighted_mse_objective if use_weights_in_loss else mse_objective
             
             xgb = XGBRegressor(
-                n_estimators=1000, learning_rate=0.05, max_depth=8,
-                subsample=0.8, colsample_bytree=0.8,
+                n_estimators=1800, learning_rate=0.014881912802950682, max_depth=5,
+                subsample=0.6115574105380578, colsample_bytree=0.6897830657781135,
+                min_child_weight=9, reg_alpha=0.002812276197308406, reg_lambda=0.39354102377910793, 
+                early_stopping_rounds=200,
                 device=("cuda" if is_gpu else "cpu"),
                 objective=custom_obj,  # Use custom objective for weighted MSE or standard MSE
                 eval_metric="rmse",  # Use RMSE as evaluation metric for MSE-based objectives
                 random_state=SEED)
+            
             xgb.fit(X_tr, y_tr[:, t],
                     eval_set=[(X_val, y_val[:, t])],
                     verbose=False)
@@ -178,8 +217,8 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
                 sample_weights = None
                 
             cat = CatBoostRegressor(
-                iterations=1500, learning_rate=0.03, depth=8,
-                l2_leaf_reg=3, 
+                iterations=1800, learning_rate=0.058523971203063255, depth=6,
+                l2_leaf_reg=7.242384577080066, early_stopping_rounds=100,
                 loss_function="RMSE",  # Use standard MSE objective
                 eval_metric="RMSE",    # Use RMSE metric
                 random_seed=SEED, task_type=("GPU" if is_gpu else "CPU"),
@@ -200,8 +239,8 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
                 sample_weights = None
                 
             rf = RandomForestRegressor(
-                n_estimators=500, max_depth=12, min_samples_split=5,
-                min_samples_leaf=2, random_state=SEED, n_jobs=-1)
+                n_estimators=700, max_depth=5, min_samples_split=14,
+                min_samples_leaf=9, max_features="log2", random_state=SEED, n_jobs=-1)
             rf.fit(X_tr, y_tr[:, t], sample_weight=sample_weights)
             oof_rf[val_idx, t] = rf.predict(X_val)
             test_rf[:, t]     += rf.predict(X_test) / N_SPLITS
@@ -216,8 +255,8 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
                 sample_weights = None
                 
             et = ExtraTreesRegressor(
-                n_estimators=500, max_depth=12, min_samples_split=5,
-                min_samples_leaf=2, random_state=SEED, n_jobs=-1)
+                n_estimators=600, max_depth=5, min_samples_split=13,
+                min_samples_leaf=3, max_features="log2", random_state=SEED, n_jobs=-1)
             et.fit(X_tr, y_tr[:, t], sample_weight=sample_weights)
             oof_et[val_idx, t] = et.predict(X_val)
             test_et[:, t]     += et.predict(X_test) / N_SPLITS
@@ -237,7 +276,7 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
             else:
                 sample_weights = None
                 
-            svr = SVR(kernel='rbf', C=1.0, gamma='scale', epsilon=0.1)
+            svr = SVR(kernel='rbf', C=2.3739231398275433, gamma='scale', epsilon=0.13598959187943926)
             svr.fit(X_tr_scaled, y_tr[:, t], sample_weight=sample_weights)
             oof_svr[val_idx, t] = svr.predict(X_val_scaled)
             test_svr[:, t]     += svr.predict(X_test_scaled) / N_SPLITS

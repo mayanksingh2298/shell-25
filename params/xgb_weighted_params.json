@@ -1,0 +1,12 @@
+{
+    "n_estimators": 1800,
+    "max_depth": 5,
+    "learning_rate": 0.014881912802950682,
+    "subsample": 0.6115574105380578,
+    "colsample_bytree": 0.6897830657781135,
+    "min_child_weight": 9,
+    "reg_alpha": 0.002812276197308406,
+    "reg_lambda": 0.39354102377910793,
+    "early_stopping_rounds": 200,
+    "device": "cpu"
+}

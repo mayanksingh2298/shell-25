@@ -1,0 +1,814 @@
+import numpy as np
+import pandas as pd
+import optuna
+import json
+import os
+import logging
+import datetime
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import mean_absolute_percentage_error
+from xgboost import XGBRegressor
+from lightgbm import LGBMRegressor
+from catboost import CatBoostRegressor
+from sklearn.ensemble import RandomForestRegressor, ExtraTreesRegressor
+from sklearn.svm import SVR
+from sklearn.preprocessing import StandardScaler
+import torch
+import torch.nn as nn
+import torch.optim as optim
+from torch.utils.data import TensorDataset, DataLoader
+import warnings
+
+# Suppress warnings
+warnings.filterwarnings('ignore')
+
+# Constants
+SEED = 42
+TEST_SIZE = 0.2  # Use 80% for training, 20% for validation
+N_TRIALS = 50  # Number of trials for each model optimization
+PARAMS_DIR = "params"
+LOGS_DIR = "logs"
+
+# Create params and logs directories if they don't exist
+os.makedirs(PARAMS_DIR, exist_ok=True)
+os.makedirs(LOGS_DIR, exist_ok=True)
+
+# Setup logging
+def setup_logger(model_name, use_weights_in_loss=True):
+    """Set up a logger for the specified model."""
+    weights_suffix = "_weighted" if use_weights_in_loss else ""
+    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    log_file = os.path.join(LOGS_DIR, f"{model_name}{weights_suffix}_{timestamp}.log")
+    
+    # Configure logger
+    logger = logging.getLogger(f"optuna_{model_name}")
+    logger.setLevel(logging.INFO)
+    
+    # Clear any existing handlers
+    if logger.handlers:
+        logger.handlers.clear()
+    
+    # File handler
+    file_handler = logging.FileHandler(log_file)
+    file_handler.setLevel(logging.INFO)
+    
+    # Console handler
+    console_handler = logging.StreamHandler()
+    console_handler.setLevel(logging.INFO)
+    
+    # Formatter
+    formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+    file_handler.setFormatter(formatter)
+    console_handler.setFormatter(formatter)
+    
+    # Add handlers
+    logger.addHandler(file_handler)
+    logger.addHandler(console_handler)
+    
+    logger.info(f"Starting optimization for {model_name} with use_weights_in_loss={use_weights_in_loss}")
+    return logger
+
+# Load and prepare data
+def load_data():
+    print("Loading data...")
+    train_df = pd.read_csv("train.csv")
+    
+    def add_redlich_kister_features(df):
+        # Extract component fractions and properties
+        fractions = df[['Component1_fraction', 'Component2_fraction', 
+                    'Component3_fraction', 'Component4_fraction', 'Component5_fraction']].values
+        
+        # Property arrays for each component (10 properties × 5 components)
+        properties = df[[f"Component{c}_Property{p}" for p in range(1,11) for c in range(1,6)]]
+        properties = properties.values.reshape(-1, 10, 5).transpose(0, 2, 1)
+
+        rk_features = []
+        
+        # Binary interaction terms for all component pairs
+        for i in range(5):
+            for j in range(i+1, 5):
+                xi, xj = fractions[:, i], fractions[:, j]
+                
+                # For each property
+                for p in range(10):
+                    pi, pj = properties[:, i, p], properties[:, j, p]
+                    
+                    # Redlich-Kister excess terms
+                    excess_0 = xi * xj * (pi - pj)  # A₀ term
+                    excess_1 = xi * xj * (xi - xj) * (pi - pj)  # A₁ term  
+                    excess_2 = xi * xj * (xi - xj)**2 * (pi - pj)  # A₂ term
+                    
+                    rk_features.extend([excess_0, excess_1, excess_2])
+
+        
+        return np.column_stack(rk_features)
+    
+    def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
+        frac_cols = df.columns[:5]                 # Component*_fraction
+        # Build property columns in component-major order
+        prop_cols = [f"Component{c}_Property{p}"
+                    for p in range(1, 11)         # Property1-10
+                    for c in range(1, 6)]         # Component1-5
+
+        P = df[prop_cols].to_numpy().reshape(-1, 10, 5).transpose(0, 2, 1)
+        # shape: (rows, 5 components, 10 props)
+        F = df[frac_cols].to_numpy()[..., None]     # (rows, 5, 1)
+
+        wmean = (F * P).sum(axis=1)                 # (rows, 10)
+        wvar  = (F * (P - wmean[:, None, :])**2).sum(axis=1)
+
+        df[[f"wmean_prop{i+1}" for i in range(10)]] = wmean
+        df[[f"wvar_prop{i+1}"  for i in range(10)]] = wvar
+
+        # spread between Property1 & Property4 (index 0 & 3)
+        # spread = (F[:, :, 0] * np.abs(P[:, :, 0] - P[:, :, 3])).sum(axis=1)
+        # df["spread_prop1_4"] = spread
+        # Add Redlich-Kister interaction features
+        rk_features = add_redlich_kister_features(df)
+        rk_columns = [f"rk_pair{i}_{j}_prop{p}_term{t}" 
+                    for i in range(5) for j in range(i+1,5) 
+                    for p in range(1,11) for t in range(3)]
+        
+        rk_df = pd.DataFrame(rk_features, columns=rk_columns, index=df.index)
+        df = pd.concat([df, rk_df], axis=1)
+
+        return df
+    train_df = add_phys_feats(train_df.copy())
+    
+    # Split features/targets
+    feature_cols = train_df.columns[:55]
+    blend_cols = [c for c in train_df.columns if c.startswith("BlendProperty")]
+    extra_cols = [c for c in train_df.columns if c.startswith(("wmean_", "wvar_", "spread_"))]
+    all_cols = list(feature_cols) + extra_cols
+    
+    X = train_df[all_cols].to_numpy()
+    y = train_df[blend_cols].to_numpy()
+    
+    # Split into train and validation sets
+    X_train, X_val, y_train, y_val = train_test_split(
+        X, y, test_size=TEST_SIZE, random_state=SEED
+    )
+    
+    print(f"Training data: {X_train.shape}, Validation data: {X_val.shape}")
+    
+    return X_train, X_val, y_train, y_val
+
+# Save parameters to JSON
+def save_params(filename, params, logger=None):
+    filepath = os.path.join(PARAMS_DIR, filename)
+    with open(filepath, 'w') as f:
+        json.dump(params, f, indent=4)
+    log_msg = f"Saved parameters to {filepath}"
+    if logger:
+        logger.info(log_msg)
+    else:
+        print(log_msg)
+
+
+        
+# Save Optuna study to file
+# def save_study(study, model_name, use_weights_in_loss=True, logger=None):
+#     """Save Optuna study to file for later analysis."""
+#     weights_suffix = "_weighted" if use_weights_in_loss else ""
+#     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+#     study_file = os.path.join(LOGS_DIR, f"{model_name}{weights_suffix}_study_{timestamp}.pkl")
+    
+#     # Save study
+#     optuna.save_study(study=study, file_name=study_file)
+    
+#     log_msg = f"Saved study to {study_file}"
+#     if logger:
+#         logger.info(log_msg)
+#     else:
+#         print(log_msg)
+        
+# Optuna callback to log trial results
+def log_trial_callback(study, trial, logger):
+    """Callback to log trial results."""
+    logger.info(f"Trial {trial.number} finished with value: {trial.value}")
+    logger.info(f"Parameters: {trial.params}")
+    
+    # Log best trial so far
+    if study.best_trial == trial:
+        logger.info(f"New best trial! Trial {trial.number} with value: {trial.value}")
+    
+    return
+
+# XGBoost optimization
+def optimize_xgb(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
+    # Setup logger
+    logger = setup_logger("xgb", use_weights_in_loss)
+    logger.info("Optimizing XGBoost...")
+    
+    def objective(trial):
+        params = {
+            'n_estimators': trial.suggest_int('n_estimators', 500, 2000, step=100),
+            'max_depth': trial.suggest_int('max_depth', 4, 12),
+            'learning_rate': trial.suggest_float('learning_rate', 0.01, 0.1, log=True),
+            'subsample': trial.suggest_float('subsample', 0.6, 1.0),
+            'colsample_bytree': trial.suggest_float('colsample_bytree', 0.6, 1.0),
+            'min_child_weight': trial.suggest_int('min_child_weight', 1, 10),
+            'reg_alpha': trial.suggest_float('reg_alpha', 1e-8, 1.0, log=True),
+            'reg_lambda': trial.suggest_float('reg_lambda', 1e-8, 1.0, log=True),
+            'random_state': SEED,
+            'early_stopping_rounds': trial.suggest_int('early_stopping_rounds', 50, 200, step=50),
+        }
+        
+        logger.info(f"Trial {trial.number}: Testing parameters {params}")
+        
+        # Train and evaluate for each target
+        target_scores = []
+        for t in range(y_train.shape[1]):
+            # Create model
+            model = XGBRegressor(**params)
+            
+            # Sample weights for weighted MSE if enabled
+            if use_weights_in_loss:
+                sample_weights = 1.0 / (np.abs(y_train[:, t]) + 1e-8)
+                sample_weights = sample_weights / sample_weights.mean()
+            else:
+                sample_weights = None
+            
+            # Fit model
+            model.fit(
+                X_train, y_train[:, t],
+                sample_weight=sample_weights,
+                eval_set=[(X_val, y_val[:, t])],
+                verbose=False
+            )
+            
+            # Predict and evaluate
+            y_pred = model.predict(X_val)
+            mape = mean_absolute_percentage_error(y_val[:, t], y_pred)
+            target_scores.append(mape)
+            logger.debug(f"Target {t+1} MAPE: {mape:.4f}")
+        
+        # Return average MAPE across all targets
+        avg_mape = np.mean(target_scores)
+        logger.info(f"Trial {trial.number} average MAPE: {avg_mape:.4f}")
+        return avg_mape
+    
+    # Create and run study
+    study = optuna.create_study(direction='minimize')
+    study.optimize(objective, n_trials=N_TRIALS, callbacks=[lambda study, trial: log_trial_callback(study, trial, logger)])
+    
+    # Get best parameters
+    best_params = study.best_params
+    best_params['device'] = 'cpu'  # Add device parameter
+    
+    logger.info(f"Best XGBoost parameters: {best_params}")
+    logger.info(f"Best MAPE: {study.best_value:.4f}")
+    
+    # Save study for later analysis
+    # save_study(study, "xgb", use_weights_in_loss, logger)
+    
+    return best_params
+
+# LightGBM optimization
+def optimize_lgbm(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
+    # Setup logger
+    logger = setup_logger("lgbm", use_weights_in_loss)
+    logger.info("Optimizing LightGBM...")
+    
+    def objective(trial):
+        params = {
+            'n_estimators': trial.suggest_int('n_estimators', 500, 3000, step=100),
+            'learning_rate': trial.suggest_float('learning_rate', 0.01, 0.1, log=True),
+            'num_leaves': trial.suggest_int('num_leaves', 31, 255),
+            'max_depth': trial.suggest_int('max_depth', 3, 12),
+            'min_data_in_leaf': trial.suggest_int('min_data_in_leaf', 1, 50),
+            'subsample': trial.suggest_float('subsample', 0.6, 1.0),
+            'colsample_bytree': trial.suggest_float('colsample_bytree', 0.6, 1.0),
+            'reg_alpha': trial.suggest_float('reg_alpha', 1e-8, 10.0, log=True),
+            'reg_lambda': trial.suggest_float('reg_lambda', 1e-8, 10.0, log=True),
+            'random_state': SEED,
+            'objective': 'regression',
+            'metric': 'rmse',
+            'feature_pre_filter': False
+        }
+        
+        # Train and evaluate for each target
+        target_scores = []
+        for t in range(y_train.shape[1]):
+            # Create model
+            model = LGBMRegressor(**params)
+            
+            # Sample weights for weighted MSE if enabled
+            if use_weights_in_loss:
+                sample_weights = 1.0 / (np.abs(y_train[:, t]) + 1e-8)
+                sample_weights = sample_weights / sample_weights.mean()
+            else:
+                sample_weights = None
+            
+            # Fit model
+            model.fit(
+                X_train, y_train[:, t],
+                sample_weight=sample_weights,
+                eval_set=[(X_val, y_val[:, t])],
+                early_stopping_rounds=50,
+                verbose=False
+            )
+            
+            # Predict and evaluate
+            y_pred = model.predict(X_val)
+            mape = mean_absolute_percentage_error(y_val[:, t], y_pred)
+            target_scores.append(mape)
+        
+        # Return average MAPE across all targets
+        avg_mape = np.mean(target_scores)
+        logger.info(f"Trial average MAPE: {avg_mape:.4f}")
+        return avg_mape
+    
+    # Create and run study
+    study = optuna.create_study(direction='minimize')
+    study.optimize(objective, n_trials=N_TRIALS, callbacks=[lambda study, trial: log_trial_callback(study, trial, logger)])
+    
+    # Get best parameters
+    best_params = study.best_params
+    best_params['device'] = 'cpu'  # Add device parameter
+    
+    logger.info(f"Best LightGBM parameters: {best_params}")
+    logger.info(f"Best MAPE: {study.best_value:.4f}")
+    
+    return best_params
+
+# CatBoost optimization
+def optimize_catboost(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
+    # Setup logger
+    logger = setup_logger("catboost", use_weights_in_loss)
+    logger.info("Optimizing CatBoost...")
+    
+    def objective(trial):
+        params = {
+            'iterations': trial.suggest_int('iterations', 500, 2000, step=100),
+            'learning_rate': trial.suggest_float('learning_rate', 0.01, 0.1, log=True),
+            'depth': trial.suggest_int('depth', 4, 10),
+            'l2_leaf_reg': trial.suggest_float('l2_leaf_reg', 1, 10),
+            'random_seed': SEED,
+            'loss_function': 'RMSE',
+            'eval_metric': 'RMSE',
+            'task_type': 'CPU',
+            'od_type': 'Iter',
+            'verbose': False,
+            'early_stopping_rounds': trial.suggest_int('early_stopping_rounds', 50, 200, step=50),
+        }
+        
+        logger.info(f"Trial {trial.number}: Testing parameters {params}")
+        
+        # Train and evaluate for each target
+        target_scores = []
+        for t in range(y_train.shape[1]):
+            # Create model
+            model = CatBoostRegressor(**params)
+            
+            # Sample weights for weighted MSE if enabled
+            if use_weights_in_loss:
+                sample_weights = 1.0 / (np.abs(y_train[:, t]) + 1e-8)
+                sample_weights = sample_weights / sample_weights.mean()
+            else:
+                sample_weights = None
+            
+            # Fit model
+            model.fit(
+                X_train, y_train[:, t],
+                sample_weight=sample_weights,
+                eval_set=(X_val, y_val[:, t]),
+                verbose=False
+            )
+            
+            # Predict and evaluate
+            y_pred = model.predict(X_val)
+            mape = mean_absolute_percentage_error(y_val[:, t], y_pred)
+            target_scores.append(mape)
+            logger.debug(f"Target {t+1} MAPE: {mape:.4f}")
+        
+        # Return average MAPE across all targets
+        avg_mape = np.mean(target_scores)
+        logger.info(f"Trial {trial.number} average MAPE: {avg_mape:.4f}")
+        return avg_mape
+    
+    # Create and run study
+    study = optuna.create_study(direction='minimize')
+    
+    study.optimize(objective, n_trials=N_TRIALS, callbacks=[lambda study, trial: log_trial_callback(study, trial, logger)])
+    
+    # Get best parameters
+    best_params = study.best_params
+    
+    logger.info(f"Best CatBoost parameters: {best_params}")
+    logger.info(f"Best MAPE: {study.best_value:.4f}")
+    
+    # Save study for later analysis
+    # save_study(study, "catboost", use_weights_in_loss, logger)
+    
+    return best_params
+
+# Random Forest optimization
+def optimize_rf(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
+    # Setup logger
+    logger = setup_logger("rf", use_weights_in_loss)
+    logger.info("Optimizing Random Forest...")
+    
+    def objective(trial):
+        params = {
+            'n_estimators': trial.suggest_int('n_estimators', 200, 1000, step=50),
+            'max_depth': trial.suggest_int('max_depth', 3, 20),
+            'min_samples_split': trial.suggest_int('min_samples_split', 2, 10),
+            'min_samples_leaf': trial.suggest_int('min_samples_leaf', 1, 5),
+            'max_features': trial.suggest_categorical('max_features', ['sqrt', 'log2', 0.5, 0.8]),
+            'random_state': SEED,
+        }
+        
+        logger.info(f"Trial {trial.number}: Testing parameters {params}")
+        
+        # Train and evaluate for each target
+        target_scores = []
+        for t in range(y_train.shape[1]):
+            # Create model
+            model = RandomForestRegressor(**params)
+            
+            # Sample weights for weighted MSE if enabled
+            if use_weights_in_loss:
+                sample_weights = 1.0 / (np.abs(y_train[:, t]) + 1e-8)
+                sample_weights = sample_weights / sample_weights.mean()
+            else:
+                sample_weights = None
+            
+            # Fit model
+            model.fit(X_train, y_train[:, t], sample_weight=sample_weights)
+            
+            # Predict and evaluate
+            y_pred = model.predict(X_val)
+            mape = mean_absolute_percentage_error(y_val[:, t], y_pred)
+            target_scores.append(mape)
+            logger.debug(f"Target {t+1} MAPE: {mape:.4f}")
+        
+        # Return average MAPE across all targets
+        avg_mape = np.mean(target_scores)
+        logger.info(f"Trial {trial.number} average MAPE: {avg_mape:.4f}")
+        return avg_mape
+    
+    # Create and run study
+    study = optuna.create_study(direction='minimize')
+    study.optimize(objective, n_trials=N_TRIALS, callbacks=[lambda study, trial: log_trial_callback(study, trial, logger)])
+    
+    # Get best parameters
+    best_params = study.best_params
+    
+    logger.info(f"Best Random Forest parameters: {best_params}")
+    logger.info(f"Best MAPE: {study.best_value:.4f}")
+    
+    # Save study for later analysis
+    # save_study(study, "rf", use_weights_in_loss, logger)
+    
+    return best_params
+
+# Extra Trees optimization
+def optimize_et(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
+    # Setup logger
+    logger = setup_logger("et", use_weights_in_loss)
+    logger.info("Optimizing Extra Trees...")
+    
+    def objective(trial):
+        params = {
+            'n_estimators': trial.suggest_int('n_estimators', 200, 1000, step=50),
+            'max_depth': trial.suggest_int('max_depth', 3, 20),
+            'min_samples_split': trial.suggest_int('min_samples_split', 2, 10),
+            'min_samples_leaf': trial.suggest_int('min_samples_leaf', 1, 5),
+            'max_features': trial.suggest_categorical('max_features', ['sqrt', 'log2', 0.5, 0.8]),
+            'random_state': SEED,
+        }
+        
+        logger.info(f"Trial {trial.number}: Testing parameters {params}")
+        
+        # Train and evaluate for each target
+        target_scores = []
+        for t in range(y_train.shape[1]):
+            # Create model
+            model = ExtraTreesRegressor(**params)
+            
+            # Sample weights for weighted MSE if enabled
+            if use_weights_in_loss:
+                sample_weights = 1.0 / (np.abs(y_train[:, t]) + 1e-8)
+                sample_weights = sample_weights / sample_weights.mean()
+            else:
+                sample_weights = None
+            
+            # Fit model
+            model.fit(X_train, y_train[:, t], sample_weight=sample_weights)
+            
+            # Predict and evaluate
+            y_pred = model.predict(X_val)
+            mape = mean_absolute_percentage_error(y_val[:, t], y_pred)
+            target_scores.append(mape)
+            logger.debug(f"Target {t+1} MAPE: {mape:.4f}")
+        
+        # Return average MAPE across all targets
+        avg_mape = np.mean(target_scores)
+        logger.info(f"Trial {trial.number} average MAPE: {avg_mape:.4f}")
+        return avg_mape
+    
+    # Create and run study
+    study = optuna.create_study(direction='minimize')
+    study.optimize(objective, n_trials=N_TRIALS, callbacks=[lambda study, trial: log_trial_callback(study, trial, logger)])
+    
+    # Get best parameters
+    best_params = study.best_params
+    
+    logger.info(f"Best Extra Trees parameters: {best_params}")
+    logger.info(f"Best MAPE: {study.best_value:.4f}")
+    
+    # Save study for later analysis
+    # save_study(study, "et", use_weights_in_loss, logger)
+    
+    return best_params
+
+# SVR optimization
+def optimize_svr(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
+    # Setup logger
+    logger = setup_logger("svr", use_weights_in_loss)
+    logger.info("Optimizing SVR...")
+    
+    def objective(trial):
+        params = {
+            'C': trial.suggest_float('C', 0.1, 100.0, log=True),
+            'epsilon': trial.suggest_float('epsilon', 0.01, 0.5, log=True),
+            'kernel': trial.suggest_categorical('kernel', ['rbf', 'poly']),
+            'gamma': trial.suggest_categorical('gamma', ['scale', 'auto']),
+        }
+        
+        logger.info(f"Trial {trial.number}: Testing parameters {params}")
+        
+        # Scale features (required for SVR)
+        scaler = StandardScaler()
+        X_train_scaled = scaler.fit_transform(X_train)
+        X_val_scaled = scaler.transform(X_val)
+        
+        # Train and evaluate for each target
+        target_scores = []
+        for t in range(y_train.shape[1]):
+            # Create model
+            model = SVR(**params)
+            
+            # Sample weights for weighted MSE if enabled
+            if use_weights_in_loss:
+                sample_weights = 1.0 / (np.abs(y_train[:, t]) + 1e-8)
+                sample_weights = sample_weights / sample_weights.mean()
+            else:
+                sample_weights = None
+            
+            # Fit model
+            model.fit(X_train_scaled, y_train[:, t], sample_weight=sample_weights)
+            
+            # Predict and evaluate
+            y_pred = model.predict(X_val_scaled)
+            mape = mean_absolute_percentage_error(y_val[:, t], y_pred)
+            target_scores.append(mape)
+            logger.debug(f"Target {t+1} MAPE: {mape:.4f}")
+        
+        # Return average MAPE across all targets
+        avg_mape = np.mean(target_scores)
+        logger.info(f"Trial {trial.number} average MAPE: {avg_mape:.4f}")
+        return avg_mape
+    
+    # Create and run study
+    study = optuna.create_study(direction='minimize')
+    study.optimize(objective, n_trials=N_TRIALS, callbacks=[lambda study, trial: log_trial_callback(study, trial, logger)])
+    
+    # Get best parameters
+    best_params = study.best_params
+    
+    logger.info(f"Best SVR parameters: {best_params}")
+    logger.info(f"Best MAPE: {study.best_value:.4f}")
+    
+    # Save study for later analysis
+    # save_study(study, "svr", use_weights_in_loss, logger)
+    
+    return best_params
+
+
+# Custom MLP model for PyTorch
+class MLPModel(nn.Module):
+    def __init__(self, input_dim, hidden_layers, hidden_dim, output_dim, dropout_rate=0.0):
+        super(MLPModel, self).__init__()
+        
+        # Input layer
+        layers = [nn.Linear(input_dim, hidden_dim), nn.ReLU()]
+        
+        # Add dropout if specified
+        if dropout_rate > 0:
+            layers.append(nn.Dropout(dropout_rate))
+        
+        # Hidden layers
+        for _ in range(hidden_layers - 1):
+            layers.append(nn.Linear(hidden_dim, hidden_dim))
+            layers.append(nn.ReLU())
+            if dropout_rate > 0:
+                layers.append(nn.Dropout(dropout_rate))
+        
+        # Output layer
+        layers.append(nn.Linear(hidden_dim, output_dim))
+        
+        self.model = nn.Sequential(*layers)
+    
+    def forward(self, x):
+        return self.model(x)
+
+
+# Custom weighted MSE loss function
+class WeightedMSELoss(nn.Module):
+    def __init__(self, epsilon=1e-8):
+        super(WeightedMSELoss, self).__init__()
+        self.epsilon = epsilon
+        
+    def forward(self, pred, target):
+        # Calculate weights: 1/|y_true| (with epsilon to avoid division by zero)
+        weights = 1.0 / (torch.abs(target) + self.epsilon)
+        # Normalize weights to have mean=1
+        weights = weights / torch.mean(weights)
+        # Weighted MSE
+        return torch.mean(weights * torch.pow(pred - target, 2))
+
+
+# MLP optimization
+def optimize_mlp(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
+    # Setup logger
+    logger = setup_logger("mlp", use_weights_in_loss)
+    logger.info("Optimizing MLP...")
+    
+    # Set PyTorch to use single thread to avoid segmentation faults
+    torch.set_num_threads(1)
+    
+    # Scale features
+    scaler = StandardScaler()
+    X_train_scaled = scaler.fit_transform(X_train)
+    X_val_scaled = scaler.transform(X_val)
+    
+    # Convert to PyTorch tensors
+    X_train_tensor = torch.FloatTensor(X_train_scaled)
+    y_train_tensor = torch.FloatTensor(y_train)
+    X_val_tensor = torch.FloatTensor(X_val_scaled)
+    y_val_tensor = torch.FloatTensor(y_val)
+    
+    # Create datasets and dataloaders
+    train_dataset = TensorDataset(X_train_tensor, y_train_tensor)
+    val_dataset = TensorDataset(X_val_tensor, y_val_tensor)
+    
+    def objective(trial: optuna.Trial):
+        # Hyperparameters to optimize
+        hidden_layers = trial.suggest_int('hidden_layers', 1, 3)
+        hidden_dim = trial.suggest_int('hidden_dim', 64, 256, step=32)
+        dropout_rate = trial.suggest_float('dropout_rate', 0.0, 0.5)
+        learning_rate = trial.suggest_float('learning_rate', 1e-4, 1e-2, log=True)
+        batch_size = trial.suggest_categorical('batch_size', [32, 64, 128])
+        weight_decay = trial.suggest_float('weight_decay', 1e-6, 1e-3, log=True)
+        
+        params = {
+            'hidden_layers': hidden_layers,
+            'hidden_dim': hidden_dim,
+            'dropout_rate': dropout_rate,
+            'learning_rate': learning_rate,
+            'batch_size': batch_size,
+            'weight_decay': weight_decay,
+        }
+        
+        logger.info(f"Trial {trial.number}: Testing parameters {params}")
+        
+        # Create dataloaders with the trial's batch size
+        train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
+        val_loader = DataLoader(val_dataset, batch_size=batch_size)
+        
+        # Create model
+        input_dim = X_train.shape[1]
+        output_dim = y_train.shape[1]
+        model = MLPModel(input_dim, hidden_layers, hidden_dim, output_dim, dropout_rate)
+        
+        # Select loss function
+        if use_weights_in_loss:
+            criterion = WeightedMSELoss()
+        else:
+            criterion = nn.MSELoss()
+        
+        # Use Adam optimizer
+        optimizer = optim.Adam(model.parameters(), lr=learning_rate, weight_decay=weight_decay)
+        
+        # Early stopping parameters
+        patience = 10
+        best_val_loss = float('inf')
+        counter = 0
+        
+        # Training loop
+        n_epochs = 100  # Maximum number of epochs
+        for epoch in range(n_epochs):
+            # Training
+            model.train()
+            for X_batch, y_batch in train_loader:
+                optimizer.zero_grad()
+                outputs = model(X_batch)
+                loss = criterion(outputs, y_batch)
+                loss.backward()
+                optimizer.step()
+            
+            # Validation
+            model.eval()
+            val_losses = []
+            with torch.no_grad():
+                for X_batch, y_batch in val_loader:
+                    outputs = model(X_batch)
+                    val_loss = criterion(outputs, y_batch).item()
+                    val_losses.append(val_loss)
+            
+            avg_val_loss = np.mean(val_losses)
+            
+            # Early stopping
+            if avg_val_loss < best_val_loss:
+                best_val_loss = avg_val_loss
+                counter = 0
+            else:
+                counter += 1
+                if counter >= patience:
+                    logger.debug(f"Early stopping at epoch {epoch}")
+                    break
+        
+        # Final evaluation - MAPE on validation set
+        model.eval()
+        with torch.no_grad():
+            y_pred = model(X_val_tensor).numpy()
+            mape = mean_absolute_percentage_error(y_val, y_pred)
+        
+        logger.info(f"Trial {trial.number} MAPE: {mape:.4f}")
+        return mape
+    
+    # Create and run study
+    study = optuna.create_study(direction='minimize')
+    study.optimize(objective, n_trials=N_TRIALS, callbacks=[lambda study, trial: log_trial_callback(study, trial, logger)])
+    
+    # Get best parameters
+    best_params = study.best_params
+    
+    logger.info(f"Best MLP parameters: {best_params}")
+    logger.info(f"Best MAPE: {study.best_value:.4f}")
+    
+    # Save study for later analysis
+    # save_study(study, "mlp", use_weights_in_loss, logger)
+    
+    return best_params
+
+# Main function to run all optimizations
+def run_optimization(use_weights_in_loss=True):
+    # Setup main logger
+    main_logger = setup_logger("main", use_weights_in_loss)
+    main_logger.info(f"Starting hyperparameter optimization with use_weights_in_loss={use_weights_in_loss}")
+    
+    # Load data with train/test split
+    X_train, X_val, y_train, y_val = load_data()
+    main_logger.info(f"Data loaded: X_train shape={X_train.shape}, y_train shape={y_train.shape}")
+    main_logger.info(f"Validation data: X_val shape={X_val.shape}, y_val shape={y_val.shape}")
+    
+    # Optimize each model
+    models_to_optimize = {
+        'xgb': optimize_xgb,
+        # 'lgbm': optimize_lgbm,
+        'catboost': optimize_catboost,
+        'rf': optimize_rf,
+        'et': optimize_et,
+        'svr': optimize_svr,
+        'mlp': optimize_mlp
+    }
+    
+    # Ask which models to optimize
+    main_logger.info("Available models to optimize: " + ", ".join(models_to_optimize.keys()))
+    print("\nAvailable models to optimize:")
+    for i, model_name in enumerate(models_to_optimize.keys(), 1):
+        print(f"{i}. {model_name}")
+    
+    model_choices = input("\nEnter model numbers to optimize (comma-separated, or 'all'): ")
+    
+    if model_choices.lower() == 'all':
+        selected_models = list(models_to_optimize.keys())
+    else:
+        selected_indices = [int(idx.strip()) - 1 for idx in model_choices.split(',')]
+        selected_models = [list(models_to_optimize.keys())[idx] for idx in selected_indices]
+    
+    main_logger.info(f"Selected models for optimization: {selected_models}")
+    
+    # Run optimization for selected models
+    for model_name in selected_models:
+        main_logger.info(f"Starting optimization for {model_name}")
+        optimize_func = models_to_optimize[model_name]
+        best_params = optimize_func(X_train, X_val, y_train, y_val, use_weights_in_loss)
+        
+        # Save parameters
+        weights_suffix = "_weighted" if use_weights_in_loss else ""
+        save_params(f"{model_name}{weights_suffix}_params.json", best_params, main_logger)
+        main_logger.info(f"Completed optimization for {model_name}")
+    
+    main_logger.info("All optimizations completed!")
+    print("\nOptimization completed!")
+
+if __name__ == "__main__":
+    # Ask about weighted loss
+    use_weights = False
+    
+    # Run optimization
+    run_optimization(use_weights_in_loss=use_weights) 

@@ -28,7 +28,7 @@ class WeightedMSELoss(nn.Module):
         return weighted_mse
 
 class CustomMLP(nn.Module):
-    def __init__(self, input_size, hidden_sizes=[128, 64], output_size=10, dropout=0.2):
+    def __init__(self, input_size, hidden_sizes=[256, 256], output_size=10, dropout=0.46):
         super(CustomMLP, self).__init__()
         
         layers = []
@@ -68,7 +68,7 @@ def train_custom_mlp(X_train, y_train, X_val, y_val, use_weights_in_loss=True, d
     
     # Create model
     model = CustomMLP(input_size=X_train.shape[1], output_size=y_train.shape[1])
-    optimizer = optim.Adam(model.parameters(), lr=0.01, weight_decay=1e-4)
+    optimizer = optim.Adam(model.parameters(), lr=0.001867988633725838, weight_decay=7.584569626908949e-05)
     
     # Select loss function based on use_weights_in_loss flag
     if use_weights_in_loss:
