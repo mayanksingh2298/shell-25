@@ -27,8 +27,10 @@ true, false, true (using wMSE) -> 81.82,
 using only CAT -> bad
 using only CAT + MLP + XGB  -> 82.32
 using only CAT + MLP -> 84.27
-using only CAT + MLP + Redlich-Kister -> ???
 using only CAT + MLP -> 86.51 (100 K fold)
+
+using only CAT + MLP + Redlich-Kister -> goes bad (trying catboose optim)
+
 
 
 

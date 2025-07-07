@@ -346,7 +346,7 @@ def optimize_catboost(X_train, X_val, y_train, y_val, use_weights_in_loss=True):
             'l2_leaf_reg': trial.suggest_float('l2_leaf_reg', 1, 10),
             'random_seed': SEED,
             'loss_function': 'RMSE',
-            'eval_metric': 'RMSE',
+            'eval_metric': 'MAPE',
             'task_type': 'CPU',
             'od_type': 'Iter',
             'verbose': False,
