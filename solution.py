@@ -28,10 +28,10 @@ add_physics_feats = True      # weighted-mean/var + spread features
 drop_frac_cols    = False     # drop fraction columns from dataframe
 # ───────── FLAGS ─────────
 is_clamp          = 0.1
-use_xgb           = True      # include XGBoost?
-use_rf            = True      # include Random Forest?
-use_et            = True      # include Extra Trees?
-use_svr           = True      # include SVR?
+use_xgb           = False      # include XGBoost?
+use_rf            = False      # include Random Forest?
+use_et            = False      # include Extra Trees?
+use_svr           = False      # include SVR?
 N_SPLITS, SEED    = 5, 42
 
 # ───────── LOAD DATA ─────────
@@ -262,6 +262,17 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
             else:
                 sample_weights = None
                 
+
+
+            # if t in [0, 1, 3, 5, 8]:
+            #     monotone_constraints = "(0,0,0,1,1)"
+            # elif t in [2, 6, 7, 4]:
+            #     monotone_constraints = "(0,-1,0,1,0)"
+            # elif t in [9]:
+            #     monotone_constraints = "(0,0,0,1,0)"
+            # else:
+            #     raise Exception()
+
             cat = CatBoostRegressor(
                     iterations=2000, learning_rate=0.03169715332510228, depth=4,
                     l2_leaf_reg=1.3737612982972793, early_stopping_rounds=150,

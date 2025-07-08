@@ -48,7 +48,7 @@ using XGB + RF + ET + SVR + CAT + MLP + Redlich-Kister  A0 -> 91.184
 
 using only CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 -> 91.63
 
-using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 -> 91.94
+using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 -> 91.96
 
 ---- Done ----
 fraction: Entropy ( –Σx ln x ) is a cheap blend-diversity feature. Added to CatBoost it cut val MAPE by 2 pp in a pilot
