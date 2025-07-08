@@ -22,16 +22,16 @@ torch.set_num_threads(1)
 use_lgbm          = False      # include LightGBM?
 # ───────── FLAGS ─────────
 is_gpu            = False     # True → GPU trees & CatBoost
-use_xgb           = True      # include XGBoost?
+use_xgb           = False      # include XGBoost?
 use_cat           = True      # include CatBoost?
-use_rf            = True      # include Random Forest?
-use_et            = True      # include Extra Trees?
-use_svr           = True      # include SVR?
+use_rf            = False      # include Random Forest?
+use_et            = False      # include Extra Trees?
+use_svr           = False      # include SVR?
 is_mlp_enabled    = True      # include MLP branch?
 use_weights_in_loss = False    # True → weighted MSE (1/|y| weights), False → standard MSE
 remove_anomalies  = False
 add_physics_feats = True      # weighted-mean/var + spread features
-N_SPLITS, SEED    = 200, 42
+N_SPLITS, SEED    = 5, 42
 
 # ───────── LOAD DATA ─────────
 # train_df = pd.read_csv("train_head.csv")
@@ -87,9 +87,11 @@ def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
     F = df[frac_cols].to_numpy()[..., None]     # (rows, 5, 1)
 
     wmean = (F * P).sum(axis=1)                 # (rows, 10)
+    wssquares = (F * P**2).sum(axis=1)
     wvar  = (F * (P - wmean[:, None, :])**2).sum(axis=1)
 
     df[[f"wmean_prop{i+1}" for i in range(10)]] = wmean
+    # df[[f"wssquares_prop{i+1}" for i in range(10)]] = wssquares
     df[[f"wvar_prop{i+1}"  for i in range(10)]] = wvar
 
     # spread between Property1 & Property4 (index 0 & 3)
@@ -104,6 +106,14 @@ def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
                   for i in range(5) for j in range(i+1,5) 
                   for p in range(1,11) for t in range(1)]
     
+    # REPLACE original component properties with fraction-weighted scores
+    # Instead of keeping individual component properties, use weighted versions
+    for c in range(1, 6):  # Components 1-5
+        for p in range(1, 11):  # Properties 1-10
+            col_name = f"Component{c}_Property{p}"
+            # Replace with fraction-weighted property: fraction * property
+            df[col_name] = df[f"Component{c}_fraction"] * df[col_name]
+
     rk_df = pd.DataFrame(rk_features, columns=rk_columns, index=df.index)
     df = pd.concat([df, rk_df], axis=1)
 
@@ -121,7 +131,7 @@ if remove_anomalies:
 feature_cols = train_df.columns[:55]
 blend_cols   = [c for c in train_df.columns if c.startswith("BlendProperty")]
 extra_cols   = [c for c in train_df.columns
-                if c.startswith(("wmean_", "wvar_", "spread_", "rk_"))]
+                if c.startswith(("wmean_", "wvar_", "wssquares_", "spread_", "rk_"))]
 all_cols     = list(feature_cols) + (extra_cols if add_physics_feats else [])
 
 X      = train_df[all_cols].to_numpy()

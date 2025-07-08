@@ -34,12 +34,19 @@ using XGB + RF + ET + SVR + CAT + MLP + Redlich-Kister  A0 -> 86.66
 using XGB + RF + ET + SVR + CAT + MLP + Redlich-Kister  A0 (200 K fold)-> ???
 
 
-
-
-
+[removing original properties and keeping fractional properties]
+using only CAT + MLP + Redlich-Kister  A0 -> 87.08
+using XGB + RF + ET + SVR + CAT + MLP + Redlich-Kister  A0 -> 87.61
+using XGB + RF + ET + SVR + CAT + MLP + Redlich-Kister  A0 (200 K fold)-> TBD
 
 ---- Done ----
+can models handle categorical vs numerical features?
+
 3. exponentiate all values and then finally take log (TRANSFORMATION)
+
+Different models for each target?
+
+ML layer over catboost?
 
 4. Analysis of prop values in a sheet
 
@@ -50,9 +57,7 @@ using XGB + RF + ET + SVR + CAT + MLP + Redlich-Kister  A0 (200 K fold)-> ???
 
 5. Look up catboost finetuning guide
 
-6. Optuma hyp finetuning to use cross validation
-
-
+7. Improve MLP hyperparams or whatever
 
 4. Think about clamping to 0?
 
