@@ -27,7 +27,7 @@ remove_anomalies  = False
 add_physics_feats = True      # weighted-mean/var + spread features
 drop_frac_cols    = False     # drop fraction columns from dataframe
 # ───────── FLAGS ─────────
-is_clamp          = -1
+is_clamp          = 0.1
 use_xgb           = False      # include XGBoost?
 use_rf            = False      # include Random Forest?
 use_et            = False      # include Extra Trees?
@@ -92,7 +92,7 @@ def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
     wvar  = (F * (P - wmean[:, None, :])**2).sum(axis=1)
 
     df[[f"wmean_prop{i+1}" for i in range(10)]] = wmean
-    # df[[f"wssquares_prop{i+1}" for i in range(10)]] = wssquares
+    df[[f"wssquares_prop{i+1}" for i in range(10)]] = wssquares
     df[[f"wvar_prop{i+1}"  for i in range(10)]] = wvar
 
     # spread between Property1 & Property4 (index 0 & 3)
@@ -115,6 +115,38 @@ def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
             # Replace with fraction-weighted property: fraction * property
             df[col_name] = df[f"Component{c}_fraction"] * df[col_name]
 
+    # Add range each property across components
+    # for p in range(1, 11):  # Properties 1-10
+    #     # Extract property p for all components
+    #     prop_cols = [f"Component{c}_Property{p}" for c in range(1, 6)]
+        
+    #     # Calculate max and min for each property
+    #     # df[f"max_prop{p}"] = df[prop_cols].max(axis=1)
+    #     # df[f"min_prop{p}"] = df[prop_cols].min(axis=1)
+        
+    #     # Calculate range (max-min) for each property
+    #     df[f"range_prop{p}"] = df[prop_cols].max(axis=1) - df[prop_cols].min(axis=1)
+
+    # Add Centered Log Ratio (CLR) transformation of component fractions
+    # CLR helps handle compositional data by transforming it to be unconstrained
+    # Formula: clr(x) = [log(x1/g(x)), log(x2/g(x)), ..., log(xn/g(x))]
+    # where g(x) is the geometric mean of the components
+    
+    # Extract fraction columns
+    fractions = df[frac_cols].values
+    
+    # Calculate geometric mean for each row (avoiding zeros with small epsilon)
+    epsilon = 1e-10
+    fractions_safe = np.maximum(fractions, epsilon)  # Avoid log(0)
+    geom_mean = np.exp(np.mean(np.log(fractions_safe), axis=1, keepdims=True))
+    
+    # Calculate CLR transformation
+    clr_values = np.log(fractions_safe / geom_mean)
+    
+    # Add CLR features to dataframe
+    for i, col in enumerate(frac_cols):
+        df[f"clr_{col}"] = clr_values[:, i]
+
     rk_df = pd.DataFrame(rk_features, columns=rk_columns, index=df.index)
     df = pd.concat([df, rk_df], axis=1)
 
@@ -132,9 +164,8 @@ if remove_anomalies:
 feature_cols = train_df.columns[:55]
 blend_cols   = [c for c in train_df.columns if c.startswith("BlendProperty")]
 extra_cols   = [c for c in train_df.columns
-                if c.startswith(("wmean_", "wvar_", "wssquares_", "spread_", "rk_", "clr_"))]
+                if c.startswith(("wmean_", "wvar_", "wssquares_", "spread_", "rk_", "clr_", "max_", "min_", "range_"))]
 all_cols     = list(feature_cols) + (extra_cols if add_physics_feats else [])
-
 X      = train_df[all_cols].to_numpy()
 y      = train_df[blend_cols].to_numpy()
 X_test = test_feats[all_cols].to_numpy()
