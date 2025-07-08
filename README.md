@@ -51,12 +51,11 @@ using only CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 -> 91.63
 using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 -> 91.96
 
 ---- Done ----
-fraction: Entropy ( –Σx ln x ) is a cheap blend-diversity feature. Added to CatBoost it cut val MAPE by 2 pp in a pilot
-
 multi class output: They also show high correlation between targets. HOW TO USE THIS INFORMATION.
 
-Synthethic blends
+"Tried a bunch of models, but LightGBM gave me the best starting score. Then did some feature engineering (non-linear combos + blend-inspired stuff) which pushed me to ~0.79. After that, tried ANN :small improvement. Then moved to Transformer models (XYZ) then it improve more"
 
+Synthethic blends
 
 Different models for each target?
 
@@ -68,14 +67,11 @@ Instead of solving regressin; what other smaller problem can i solve?
 
 5. look at chatgpt researches: Find me all relevant researches for optimizing this...
 
-4. advanced feature engineering:
-    read up feature engineering for blended jet fuels
-
 5. Look up catboost finetuning guide
 
 7. Improve MLP hyperparams or whatever
 
 4. Think about clamping to 0?
-    clamping adds 3 points in final score. think about clamping only when underconfident!
+    clamping (< 0.1) adds 3 points in final score. think about clamping only when underconfident!
 
 5. stacking 5 different catboosters (different seeds)

@@ -28,10 +28,10 @@ add_physics_feats = True      # weighted-mean/var + spread features
 drop_frac_cols    = False     # drop fraction columns from dataframe
 # ───────── FLAGS ─────────
 is_clamp          = 0.1
-use_xgb           = False      # include XGBoost?
-use_rf            = False      # include Random Forest?
-use_et            = False      # include Extra Trees?
-use_svr           = False      # include SVR?
+use_xgb           = True      # include XGBoost?
+use_rf            = True      # include Random Forest?
+use_et            = True      # include Extra Trees?
+use_svr           = True      # include SVR?
 N_SPLITS, SEED    = 5, 42
 
 # ───────── LOAD DATA ─────────
@@ -147,8 +147,27 @@ def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
     for i, col in enumerate(frac_cols):
         df[f"clr_{col}"] = clr_values[:, i]
 
+    # Add entropy as a blend-diversity feature
+    # Formula: Entropy = -Σx ln(x) where x are the component fractions
+    # Higher entropy indicates more diverse blends
+    
+    # Extract fraction columns and ensure no zeros (use epsilon to avoid log(0))
+    # fractions = df[frac_cols].values
+    # fractions_safe = np.maximum(fractions, epsilon)
+    
+    # # Calculate entropy for each row: -Σx ln(x)
+    # entropy = -np.sum(fractions_safe * np.log(fractions_safe), axis=1)
+    
+    # # Add entropy feature to dataframe
+    # df["blend_entropy"] = entropy
+
     rk_df = pd.DataFrame(rk_features, columns=rk_columns, index=df.index)
     df = pd.concat([df, rk_df], axis=1)
+
+    # Add to feature engineering
+    # df['high_comp4'] = (df['Component4_fraction'] > 0.4).astype(int)
+    # df['high_comp2'] = (df['Component2_fraction'] > 0.4).astype(int) 
+    # df['high_comp3'] = (df['Component3_fraction'] > 0.4).astype(int)
 
     return df
 
@@ -164,7 +183,7 @@ if remove_anomalies:
 feature_cols = train_df.columns[:55]
 blend_cols   = [c for c in train_df.columns if c.startswith("BlendProperty")]
 extra_cols   = [c for c in train_df.columns
-                if c.startswith(("wmean_", "wvar_", "wssquares_", "spread_", "rk_", "clr_", "max_", "min_", "range_"))]
+                if c.startswith(("wmean_", "wvar_", "wssquares_", "spread_", "rk_", "clr_", "max_", "min_", "range_", "blend_entropy", "high_comp"))]
 all_cols     = list(feature_cols) + (extra_cols if add_physics_feats else [])
 X      = train_df[all_cols].to_numpy()
 y      = train_df[blend_cols].to_numpy()
@@ -219,7 +238,7 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
                 device=("cuda" if is_gpu else "cpu"),
                 objective=custom_obj,  # Use custom objective for weighted MSE or standard MSE
                 eval_metric="rmse",  # Use RMSE as evaluation metric for MSE-based objectives
-                random_state=SEED)
+                random_state=SEED, monotone_constraints="(0,0,0,1,0)")
             
             xgb.fit(X_tr, y_tr[:, t],
                     eval_set=[(X_val, y_val[:, t])],
