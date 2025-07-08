@@ -52,8 +52,10 @@ using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0
 
 ---- Done ----
 multi class output: They also show high correlation between targets. HOW TO USE THIS INFORMATION.
+- train in order and correleated targets get input from previous
 
 "Tried a bunch of models, but LightGBM gave me the best starting score. Then did some feature engineering (non-linear combos + blend-inspired stuff) which pushed me to ~0.79. After that, tried ANN :small improvement. Then moved to Transformer models (XYZ) then it improve more"
+FT-Transformer
 
 Synthethic blends
 
