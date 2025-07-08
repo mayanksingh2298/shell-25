@@ -253,6 +253,7 @@ def optimize_xgb(X, y, use_weights_in_loss=True):
             'reg_alpha': trial.suggest_float('reg_alpha', 1e-8, 1.0, log=True),
             'reg_lambda': trial.suggest_float('reg_lambda', 1e-8, 1.0, log=True),
             'random_state': SEED,
+            'monotone_constraints':"(0,0,0,1,0)",
             'early_stopping_rounds': trial.suggest_int('early_stopping_rounds', 50, 200, step=50),
         }
         
@@ -416,6 +417,7 @@ def optimize_catboost(X, y, use_weights_in_loss=True):
             'task_type': 'CPU',
             'od_type': 'Iter',
             'verbose': False,
+            'monotone_constraints': "(0,0,0,1,0)",
             'early_stopping_rounds': trial.suggest_int('early_stopping_rounds', 50, 200, step=50),
         }
         
@@ -474,7 +476,7 @@ def optimize_catboost(X, y, use_weights_in_loss=True):
         'learning_rate': 0.03169715332510228,
         'depth': 4,
         'l2_leaf_reg': 1.3737612982972793,
-        'early_stopping_rounds': 150
+        'early_stopping_rounds': 150,
     }
     
     logger.info(f"Enqueuing known good parameters as first trial: {best_known_params}")
