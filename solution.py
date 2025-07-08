@@ -28,10 +28,10 @@ add_physics_feats = True      # weighted-mean/var + spread features
 drop_frac_cols    = False     # drop fraction columns from dataframe
 # ───────── FLAGS ─────────
 is_clamp          = 0.1
-use_xgb           = False      # include XGBoost?
-use_rf            = False      # include Random Forest?
-use_et            = False      # include Extra Trees?
-use_svr           = False      # include SVR?
+use_xgb           = True      # include XGBoost?
+use_rf            = True      # include Random Forest?
+use_et            = True      # include Extra Trees?
+use_svr           = True      # include SVR?
 N_SPLITS, SEED    = 5, 42
 
 # ───────── LOAD DATA ─────────
@@ -268,8 +268,9 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
                     loss_function="RMSE",  # Use standard MSE objective
                     eval_metric="MAPE",    # Use RMSE metric
                     random_seed=SEED, task_type=("GPU" if is_gpu else "CPU"),
-                    od_type="Iter", verbose=False
+                    od_type="Iter", verbose=False, monotone_constraints="(0,0,0,1,0)"
                 )
+            
             cat.fit(X_tr, y_tr[:, t], 
                     eval_set=(X_val, y_val[:, t]),
                     sample_weight=sample_weights)

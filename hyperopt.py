@@ -116,9 +116,11 @@ def load_data():
         F = df[frac_cols].to_numpy()[..., None]     # (rows, 5, 1)
 
         wmean = (F * P).sum(axis=1)                 # (rows, 10)
+        wssquares = (F * P**2).sum(axis=1)
         wvar  = (F * (P - wmean[:, None, :])**2).sum(axis=1)
 
         df[[f"wmean_prop{i+1}" for i in range(10)]] = wmean
+        df[[f"wssquares_prop{i+1}" for i in range(10)]] = wssquares
         df[[f"wvar_prop{i+1}"  for i in range(10)]] = wvar
 
         # spread between Property1 & Property4 (index 0 & 3)
@@ -126,9 +128,11 @@ def load_data():
         # df["spread_prop1_4"] = spread
         # Add Redlich-Kister interaction features
         rk_features = add_redlich_kister_features(df)
+        # rk_columns = [f"rk_pair{i}_{j}_prop{p}_term{t}" 
+        #               for i in range(5) for j in range(i+1,5) 
+        #               for p in range(1,11) for t in range(3)]
         rk_columns = [f"rk_pair{i}_{j}_prop{p}_term{t}" 
                     for i in range(5) for j in range(i+1,5) 
-                    # for p in range(1,11) for t in range(3)]
                     for p in range(1,11) for t in range(1)]
         
         # REPLACE original component properties with fraction-weighted scores
@@ -139,9 +143,40 @@ def load_data():
                 # Replace with fraction-weighted property: fraction * property
                 df[col_name] = df[f"Component{c}_fraction"] * df[col_name]
 
+        # Add range each property across components
+        # for p in range(1, 11):  # Properties 1-10
+        #     # Extract property p for all components
+        #     prop_cols = [f"Component{c}_Property{p}" for c in range(1, 6)]
+            
+        #     # Calculate max and min for each property
+        #     # df[f"max_prop{p}"] = df[prop_cols].max(axis=1)
+        #     # df[f"min_prop{p}"] = df[prop_cols].min(axis=1)
+            
+        #     # Calculate range (max-min) for each property
+        #     df[f"range_prop{p}"] = df[prop_cols].max(axis=1) - df[prop_cols].min(axis=1)
+
+        # Add Centered Log Ratio (CLR) transformation of component fractions
+        # CLR helps handle compositional data by transforming it to be unconstrained
+        # Formula: clr(x) = [log(x1/g(x)), log(x2/g(x)), ..., log(xn/g(x))]
+        # where g(x) is the geometric mean of the components
+        
+        # Extract fraction columns
+        fractions = df[frac_cols].values
+        
+        # Calculate geometric mean for each row (avoiding zeros with small epsilon)
+        epsilon = 1e-10
+        fractions_safe = np.maximum(fractions, epsilon)  # Avoid log(0)
+        geom_mean = np.exp(np.mean(np.log(fractions_safe), axis=1, keepdims=True))
+        
+        # Calculate CLR transformation
+        clr_values = np.log(fractions_safe / geom_mean)
+        
+        # Add CLR features to dataframe
+        for i, col in enumerate(frac_cols):
+            df[f"clr_{col}"] = clr_values[:, i]
+
         rk_df = pd.DataFrame(rk_features, columns=rk_columns, index=df.index)
         df = pd.concat([df, rk_df], axis=1)
-
 
         return df
     train_df = add_phys_feats(train_df.copy())

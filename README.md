@@ -40,18 +40,23 @@ using only CAT + MLP + Redlich-Kister  A0 (100 K Fold) -> 86.4
 using XGB + RF + ET + SVR + CAT + MLP + Redlich-Kister  A0 -> 87.61
 using XGB + RF + ET + SVR + CAT + MLP + Redlich-Kister  A0 (100 K fold)-> 86.04
 
-[not trusting this] using only CAT + MLP + Redlich-Kister  A0 + CLR fractions-> 88.22 (although gives low val for some reason)
+[0.1 clamping]
+[removing original properties and keeping fractional properties]
+[clr fractions]
+using only CAT + MLP + Redlich-Kister  A0 -> 90.61
+using XGB + RF + ET + SVR + CAT + MLP + Redlich-Kister  A0 -> 91.184
+
+using only CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 -> 91.63
+
+using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 -> 91.94
+
 ---- Done ----
-ft:
-- max min
-- squares and roots
+fraction: Entropy ( –Σx ln x ) is a cheap blend-diversity feature. Added to CatBoost it cut val MAPE by 2 pp in a pilot
+
+multi class output: They also show high correlation between targets. HOW TO USE THIS INFORMATION.
 
 Synthethic blends
 
-Output Blend properties have 0 mean and 1 variance. 
-- post normalizer using predicted mean and variance
-
-They also show high correlation between targets. HOW TO USE THIS INFORMATION.
 
 Different models for each target?
 
