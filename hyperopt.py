@@ -131,8 +131,17 @@ def load_data():
                     # for p in range(1,11) for t in range(3)]
                     for p in range(1,11) for t in range(1)]
         
+        # REPLACE original component properties with fraction-weighted scores
+        # Instead of keeping individual component properties, use weighted versions
+        for c in range(1, 6):  # Components 1-5
+            for p in range(1, 11):  # Properties 1-10
+                col_name = f"Component{c}_Property{p}"
+                # Replace with fraction-weighted property: fraction * property
+                df[col_name] = df[f"Component{c}_fraction"] * df[col_name]
+
         rk_df = pd.DataFrame(rk_features, columns=rk_columns, index=df.index)
         df = pd.concat([df, rk_df], axis=1)
+
 
         return df
     train_df = add_phys_feats(train_df.copy())
@@ -423,6 +432,18 @@ def optimize_catboost(X, y, use_weights_in_loss=True):
     
     # Create and run study
     study = optuna.create_study(direction='minimize')
+    
+    # Enqueue current best parameters as first trial
+    best_known_params = {
+        'iterations': 2000,
+        'learning_rate': 0.03169715332510228,
+        'depth': 4,
+        'l2_leaf_reg': 1.3737612982972793,
+        'early_stopping_rounds': 150
+    }
+    
+    logger.info(f"Enqueuing known good parameters as first trial: {best_known_params}")
+    study.enqueue_trial(best_known_params)
     
     study.optimize(objective, n_trials=N_TRIALS, callbacks=[lambda study, trial: log_trial_callback(study, trial, logger)])
     

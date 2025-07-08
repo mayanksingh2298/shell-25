@@ -31,26 +31,37 @@ using only CAT + MLP -> 86.51 (100 K fold)
 
 using only CAT + MLP + Redlich-Kister  A0 -> 85.93
 using XGB + RF + ET + SVR + CAT + MLP + Redlich-Kister  A0 -> 86.66
-using XGB + RF + ET + SVR + CAT + MLP + Redlich-Kister  A0 (200 K fold)-> ???
+using XGB + RF + ET + SVR + CAT + MLP + Redlich-Kister  A0 (200 K fold)-> 85.71
 
 
 [removing original properties and keeping fractional properties]
 using only CAT + MLP + Redlich-Kister  A0 -> 87.08
+using only CAT + MLP + Redlich-Kister  A0 (100 K Fold) -> 86.4
 using XGB + RF + ET + SVR + CAT + MLP + Redlich-Kister  A0 -> 87.61
-using XGB + RF + ET + SVR + CAT + MLP + Redlich-Kister  A0 (200 K fold)-> TBD
+using XGB + RF + ET + SVR + CAT + MLP + Redlich-Kister  A0 (100 K fold)-> 86.04
 
+[not trusting this] using only CAT + MLP + Redlich-Kister  A0 + CLR fractions-> 88.22 (although gives low val for some reason)
 ---- Done ----
-can models handle categorical vs numerical features?
+ft:
+- max min
+- squares and roots
 
-3. exponentiate all values and then finally take log (TRANSFORMATION)
+Synthethic blends
+
+Output Blend properties have 0 mean and 1 variance. 
+- post normalizer using predicted mean and variance
+
+They also show high correlation between targets. HOW TO USE THIS INFORMATION.
 
 Different models for each target?
 
 ML layer over catboost?
 
+Instead of solving regressin; what other smaller problem can i solve?
+
 4. Analysis of prop values in a sheet
 
-5. look at chatgpt researches
+5. look at chatgpt researches: Find me all relevant researches for optimizing this...
 
 4. advanced feature engineering:
     read up feature engineering for blended jet fuels
@@ -60,6 +71,6 @@ ML layer over catboost?
 7. Improve MLP hyperparams or whatever
 
 4. Think about clamping to 0?
+    clamping adds 3 points in final score. think about clamping only when underconfident!
 
 5. stacking 5 different catboosters (different seeds)
-

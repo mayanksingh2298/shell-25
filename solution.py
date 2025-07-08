@@ -15,22 +15,23 @@ from tqdm import tqdm
 from scipy.optimize import minimize
 import torch
 from utils import train_custom_mlp, optimize_predictions_for_mape, weighted_mse_objective, mse_objective
-
 # Set torch to use single thread to avoid segmentation faults
 torch.set_num_threads(1)
 
-use_lgbm          = False      # include LightGBM?
-# ───────── FLAGS ─────────
 is_gpu            = False     # True → GPU trees & CatBoost
-use_xgb           = False      # include XGBoost?
+use_lgbm          = False      # include LightGBM?
 use_cat           = True      # include CatBoost?
-use_rf            = False      # include Random Forest?
-use_et            = False      # include Extra Trees?
-use_svr           = False      # include SVR?
 is_mlp_enabled    = True      # include MLP branch?
 use_weights_in_loss = False    # True → weighted MSE (1/|y| weights), False → standard MSE
 remove_anomalies  = False
 add_physics_feats = True      # weighted-mean/var + spread features
+drop_frac_cols    = False     # drop fraction columns from dataframe
+# ───────── FLAGS ─────────
+is_clamp          = -1
+use_xgb           = False      # include XGBoost?
+use_rf            = False      # include Random Forest?
+use_et            = False      # include Extra Trees?
+use_svr           = False      # include SVR?
 N_SPLITS, SEED    = 5, 42
 
 # ───────── LOAD DATA ─────────
@@ -131,7 +132,7 @@ if remove_anomalies:
 feature_cols = train_df.columns[:55]
 blend_cols   = [c for c in train_df.columns if c.startswith("BlendProperty")]
 extra_cols   = [c for c in train_df.columns
-                if c.startswith(("wmean_", "wvar_", "wssquares_", "spread_", "rk_"))]
+                if c.startswith(("wmean_", "wvar_", "wssquares_", "spread_", "rk_", "clr_"))]
 all_cols     = list(feature_cols) + (extra_cols if add_physics_feats else [])
 
 X      = train_df[all_cols].to_numpy()
@@ -231,12 +232,13 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
                 sample_weights = None
                 
             cat = CatBoostRegressor(
-                iterations=2000, learning_rate=0.03169715332510228, depth=4,
-                l2_leaf_reg=1.3737612982972793, early_stopping_rounds=150,
-                loss_function="RMSE",  # Use standard MSE objective
-                eval_metric="MAPE",    # Use RMSE metric
-                random_seed=SEED, task_type=("GPU" if is_gpu else "CPU"),
-                od_type="Iter", verbose=False)
+                    iterations=2000, learning_rate=0.03169715332510228, depth=4,
+                    l2_leaf_reg=1.3737612982972793, early_stopping_rounds=150,
+                    loss_function="RMSE",  # Use standard MSE objective
+                    eval_metric="MAPE",    # Use RMSE metric
+                    random_seed=SEED, task_type=("GPU" if is_gpu else "CPU"),
+                    od_type="Iter", verbose=False
+                )
             cat.fit(X_tr, y_tr[:, t], 
                     eval_set=(X_val, y_val[:, t]),
                     sample_weight=sample_weights)
@@ -314,6 +316,7 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
             X_test_tensor = torch.FloatTensor(X_test_scaled)
             test_mlp[:, :] += model(X_test_tensor).numpy() / N_SPLITS
 
+        print()
         print(f"Fold {fold} MLP MAPE: {mean_absolute_percentage_error(y_val, oof_mlp[val_idx, :]):.4f}")
     
     if use_xgb:
@@ -425,6 +428,14 @@ print(f"\nENSEMBLE MAPE: {ensemble_metric_before:.4f}")
 # print(f"\nSaved {fname}")
 # print(pd.read_csv(fname).head())
 
+
+# Apply clamping if is_clamp is not -1
+if is_clamp != -1:
+    # Create a mask for values with absolute value less than is_clamp
+    mask = np.abs(final_pred) < is_clamp
+    # Set those values to 0
+    final_pred[mask] = 0
+    print(f"Clamped {mask.sum()} values with absolute value < {is_clamp} to zero")
 
 fname = "submission.csv"
 pd.DataFrame(final_pred,
