@@ -18,7 +18,7 @@ import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import TensorDataset, DataLoader
 import warnings
-
+from optuna.integration import CatBoostPruningCallback
 # Suppress warnings
 warnings.filterwarnings('ignore')
 
@@ -409,6 +409,7 @@ def optimize_catboost(X, y, use_weights_in_loss=True):
         params = {
             'iterations': trial.suggest_int('iterations', 500, 2000, step=100),
             'learning_rate': trial.suggest_float('learning_rate', 0.01, 0.1, log=True),
+            'colsample_bylevel': trial.suggest_float("colsample_bylevel", 0.01, 0.1, log=True),
             'depth': trial.suggest_int('depth', 4, 10),
             'l2_leaf_reg': trial.suggest_float('l2_leaf_reg', 1, 10),
             'random_seed': SEED,
@@ -419,7 +420,15 @@ def optimize_catboost(X, y, use_weights_in_loss=True):
             'verbose': False,
             'monotone_constraints': "(0,0,0,1,0)",
             'early_stopping_rounds': trial.suggest_int('early_stopping_rounds', 50, 200, step=50),
+            "boosting_type": trial.suggest_categorical("boosting_type", ["Ordered", "Plain"]),
+            "bootstrap_type": trial.suggest_categorical(
+                "bootstrap_type", ["Bayesian", "Bernoulli", "MVS"]
+            ),
         }
+        if params["bootstrap_type"] == "Bayesian":
+            params["bagging_temperature"] = trial.suggest_float("bagging_temperature", 0, 10)
+        elif params["bootstrap_type"] == "Bernoulli":
+            params["subsample"] = trial.suggest_float("subsample", 0.1, 1, log=True)
         
         logger.info(f"Trial {trial.number}: Testing parameters {params}")
         
@@ -444,13 +453,17 @@ def optimize_catboost(X, y, use_weights_in_loss=True):
                 else:
                     sample_weights = None
                 
+                pruning_callback = CatBoostPruningCallback(trial, "MAPE")
                 # Fit model
                 model.fit(
                     X_train_fold, y_train_fold[:, t],
                     sample_weight=sample_weights,
                     eval_set=(X_val_fold, y_val_fold[:, t]),
-                    verbose=False
+                    verbose=False,
+                    callbacks=[pruning_callback],
                 )
+                # evoke pruning manually.
+                pruning_callback.check_pruned()
                 
                 # Predict and evaluate
                 y_pred = model.predict(X_val_fold)
@@ -468,7 +481,7 @@ def optimize_catboost(X, y, use_weights_in_loss=True):
         return avg_cv_mape
     
     # Create and run study
-    study = optuna.create_study(direction='minimize')
+    study = optuna.create_study(pruner=optuna.pruners.MedianPruner(n_warmup_steps=10), direction='minimize')
     
     # Enqueue current best parameters as first trial
     best_known_params = {
