@@ -19,7 +19,6 @@ from utils import train_custom_mlp, optimize_predictions_for_mape, weighted_mse_
 torch.set_num_threads(1)
 
 is_gpu            = False     # True → GPU trees & CatBoost
-ridge_alpha       = 0.01
 use_lgbm          = False      # include LightGBM?
 use_cat           = True      # include CatBoost?
 is_mlp_enabled    = True      # include MLP branch?
@@ -27,13 +26,15 @@ use_weights_in_loss = False    # True → weighted MSE (1/|y| weights), False �
 remove_anomalies  = False
 add_physics_feats = True      # weighted-mean/var + spread features
 drop_frac_cols    = False     # drop fraction columns from dataframe
+
 # ───────── FLAGS ─────────
 is_clamp          = 0.076
-use_xgb           = False      # include XGBoost?
-use_rf            = False      # include Random Forest?
-use_et            = False      # include Extra Trees?
-use_svr           = False      # include SVR?
+use_xgb           = True      # include XGBoost?
+use_rf            = True      # include Random Forest?
+use_et            = True      # include Extra Trees?
+use_svr           = True      # include SVR?
 N_SPLITS, SEED    = 5, 42
+ridge_alpha       = 0.01 if use_xgb and use_rf and use_et and use_svr else 1.0
 
 # ───────── LOAD DATA ─────────
 # train_df = pd.read_csv("train_head.csv")
