@@ -50,7 +50,32 @@ using only CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 -> 91.63
 
 using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 -> 91.96
 
+[0.076 clamping]
+using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 -> 92.214
+
 ---- Done ----
+Residual boosting:
+2 Residual cascade (baseline + CatBoost on errors)
+2.1 Why it’s a natural fit
+You already know physical linear mixing rules:
+They’re wrong in detail but capture 70-80 % of the signal.
+2.2 Implementation
+# Stage 1: physics baseline
+y_phys = (X_frac.values[:,:,None] *
+          X_prop.values.reshape(n,-1,10)).sum(1)   # shape n×10
+resid  = y_train - y_phys
+
+# Stage 2: CatBoost on residuals (no monotone constraint needed)
+cat_resid = CatBoostRegressor(depth=6, loss_function='RMSE')
+cat_resid.fit(X_train_featurised, resid)
+
+# final prediction
+y_pred = y_phys_test + cat_resid.predict(X_test_featurised)
+
+
+
+
+
 multi class output: They also show high correlation between targets. HOW TO USE THIS INFORMATION.
 - train in order and correleated targets get input from previous
 
