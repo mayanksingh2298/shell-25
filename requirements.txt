@@ -22,3 +22,4 @@ torch-geometric==2.5.3     # meta-pkg; depends on scatter/sparse/cluster
 # --- optional hyper-parameter tuning ---
 optuna>=3.6
 pyod>=1.13.0
+optuna-integration[catboost]

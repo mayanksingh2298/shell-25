@@ -443,7 +443,7 @@ for t in range(n_tgt):
 
     meta_train = np.column_stack(features_train)
     meta_test  = np.column_stack(features_test)
-    final_ridge_model = Ridge(alpha=1.0).fit(meta_train, y[:, t])
+    final_ridge_model = Ridge(alpha=0.01).fit(meta_train, y[:, t])
     final_pred[:, t] = final_ridge_model.predict(meta_test)
     oof_ensemble[:, t] = final_ridge_model.predict(meta_train)  # ensemble OOF predictions
     
@@ -505,3 +505,24 @@ pd.DataFrame(final_pred,
             ).assign(ID=test_ids).to_csv(fname, index=False)
 print(f"\nSaved {fname} (pre-optimized)")
 print(pd.read_csv(fname).head())
+
+# ───────── CATBOOST PREDICTIONS ─────────
+if use_cat:
+    # Store CatBoost predictions in the requested variable
+    cat_boost_preds = test_cat.copy()
+    
+    # Apply clamping to CatBoost predictions if enabled
+    if is_clamp != -1:
+        mask_cat = np.abs(cat_boost_preds) < is_clamp
+        cat_boost_preds[mask_cat] = 0
+        print(f"Clamped {mask_cat.sum()} CatBoost values with absolute value < {is_clamp} to zero")
+    
+    # Save CatBoost-only submission
+    cat_submission_df = pd.DataFrame(cat_boost_preds,
+                                   columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)])
+    cat_submission_df['ID'] = test_ids
+    cat_submission_df.to_csv('submission_cat.csv', index=False)
+    print(f"\nSaved CatBoost predictions to 'submission_cat.csv'")
+    print(f"CatBoost submission shape: {cat_submission_df.shape}")
+    print("Sample CatBoost predictions:")
+    print(cat_submission_df.head())

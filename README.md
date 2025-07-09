@@ -1,12 +1,4 @@
-# TODOs
-1. what is happening?
-2. What are the hyperparameters here?
-
-
-Expts:
 1. run pyod outlier finder -> exclude those examples -> get score again -> REMOVING OUTLIERS DOESN'T HELP
-2. remove mlp and see
-
 
 
 is_mlp_enabled, remove_anomalies, add_physics_feats | K-fold split = 2 
@@ -34,7 +26,7 @@ using XGB + RF + ET + SVR + CAT + MLP + Redlich-Kister  A0 -> 86.66
 using XGB + RF + ET + SVR + CAT + MLP + Redlich-Kister  A0 (200 K fold)-> 85.71
 
 
-[removing original properties and keeping fractional properties]
+**** [removing original properties and keeping fractional properties]
 using only CAT + MLP + Redlich-Kister  A0 -> 87.08
 using only CAT + MLP + Redlich-Kister  A0 (100 K Fold) -> 86.4
 using XGB + RF + ET + SVR + CAT + MLP + Redlich-Kister  A0 -> 87.61
@@ -50,31 +42,20 @@ using only CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 -> 91.63
 
 using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 -> 91.96
 
-[0.076 clamping]
+**** [0.076 clamping]
 using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 -> 92.214
-
----- Done ----
-Residual boosting:
-2 Residual cascade (baseline + CatBoost on errors)
-2.1 Why it’s a natural fit
-You already know physical linear mixing rules:
-They’re wrong in detail but capture 70-80 % of the signal.
-2.2 Implementation
-# Stage 1: physics baseline
-y_phys = (X_frac.values[:,:,None] *
-          X_prop.values.reshape(n,-1,10)).sum(1)   # shape n×10
-resid  = y_train - y_phys
-
-# Stage 2: CatBoost on residuals (no monotone constraint needed)
-cat_resid = CatBoostRegressor(depth=6, loss_function='RMSE')
-cat_resid.fit(X_train_featurised, resid)
-
-# final prediction
-y_pred = y_phys_test + cat_resid.predict(X_test_featurised)
+using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 [fold 20]-> 92.24
 
 
+**** [use ridge alpha = 0.01]
+
+using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 -> 92.23
+using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 [fold 20]-> 92.31
 
 
+TODOS:
+
+- Synthethic blends
 
 multi class output: They also show high correlation between targets. HOW TO USE THIS INFORMATION.
 - train in order and correleated targets get input from previous
@@ -82,11 +63,6 @@ multi class output: They also show high correlation between targets. HOW TO USE 
 "Tried a bunch of models, but LightGBM gave me the best starting score. Then did some feature engineering (non-linear combos + blend-inspired stuff) which pushed me to ~0.79. After that, tried ANN :small improvement. Then moved to Transformer models (XYZ) then it improve more"
 FT-Transformer
 
-Synthethic blends
-
-Different models for each target?
-
-ML layer over catboost?
 
 Instead of solving regressin; what other smaller problem can i solve?
 
