@@ -19,6 +19,7 @@ from utils import train_custom_mlp, optimize_predictions_for_mape, weighted_mse_
 torch.set_num_threads(1)
 
 is_gpu            = False     # True → GPU trees & CatBoost
+ridge_alpha       = 0.01
 use_lgbm          = False      # include LightGBM?
 use_cat           = True      # include CatBoost?
 is_mlp_enabled    = True      # include MLP branch?
@@ -28,10 +29,10 @@ add_physics_feats = True      # weighted-mean/var + spread features
 drop_frac_cols    = False     # drop fraction columns from dataframe
 # ───────── FLAGS ─────────
 is_clamp          = 0.076
-use_xgb           = True      # include XGBoost?
-use_rf            = True      # include Random Forest?
-use_et            = True      # include Extra Trees?
-use_svr           = True      # include SVR?
+use_xgb           = False      # include XGBoost?
+use_rf            = False      # include Random Forest?
+use_et            = False      # include Extra Trees?
+use_svr           = False      # include SVR?
 N_SPLITS, SEED    = 5, 42
 
 # ───────── LOAD DATA ─────────
@@ -443,14 +444,11 @@ for t in range(n_tgt):
 
     meta_train = np.column_stack(features_train)
     meta_test  = np.column_stack(features_test)
-    final_ridge_model = Ridge(alpha=0.01).fit(meta_train, y[:, t])
+    final_ridge_model = Ridge(alpha=ridge_alpha).fit(meta_train, y[:, t])
     final_pred[:, t] = final_ridge_model.predict(meta_test)
     oof_ensemble[:, t] = final_ridge_model.predict(meta_train)  # ensemble OOF predictions
     
     
-    # # TESTING
-    # final_pred[:, t] = test_cat[:, t]
-
 # Calculate ensemble MAPE/MAE before optimization
 ensemble_metric_before = mean_absolute_percentage_error(y, oof_ensemble)
 print(f"\nENSEMBLE MAPE: {ensemble_metric_before:.4f}")
