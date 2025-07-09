@@ -28,14 +28,15 @@ add_physics_feats = True      # weighted-mean/var + spread features
 drop_frac_cols    = False     # drop fraction columns from dataframe
 
 # ───────── FLAGS ─────────
-is_clamp          = 0.076
 use_xgb           = False      # include XGBoost?
 use_rf            = False      # include Random Forest?
 use_et            = False      # include Extra Trees?
 use_svr           = False      # include SVR?
 N_SPLITS, SEED    = 5, 42
 ridge_alpha       = 0.01 if use_xgb and use_rf and use_et and use_svr else 1.0
+is_clamp          = 0.076 if use_xgb and use_rf and use_et and use_svr else 0.1
 print(f"ridge_alpha: {ridge_alpha}")
+print(f"is_clamp: {is_clamp}")
 
 # ───────── LOAD DATA ─────────
 # train_df = pd.read_csv("train_head.csv")

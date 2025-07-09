@@ -43,6 +43,7 @@ using only CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 -> 91.63
 using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 -> 91.96
 
 **** [0.076 clamping]
+using only CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 -> 90.79 (interesting that 0.1 clamping works better lol; it could mean use 0.076 clamping when with all models)
 using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 -> 92.214
 using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 [fold 20]-> 92.24
 
