@@ -48,7 +48,7 @@ using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0
 
 
 **** [use ridge alpha = 0.01]
-using only CAT + MLP + Redlich-Kister  A0 -> 90.76, 90.88 (with changed params)
+using only CAT + MLP + Redlich-Kister  A0 -> 90.76 (learning is to use low ridge only with all models else using 1 ridge)
 using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 -> 92.23
 using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 [fold 20]-> 92.31
 

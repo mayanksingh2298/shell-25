@@ -29,12 +29,13 @@ drop_frac_cols    = False     # drop fraction columns from dataframe
 
 # ───────── FLAGS ─────────
 is_clamp          = 0.076
-use_xgb           = True      # include XGBoost?
-use_rf            = True      # include Random Forest?
-use_et            = True      # include Extra Trees?
-use_svr           = True      # include SVR?
+use_xgb           = False      # include XGBoost?
+use_rf            = False      # include Random Forest?
+use_et            = False      # include Extra Trees?
+use_svr           = False      # include SVR?
 N_SPLITS, SEED    = 5, 42
 ridge_alpha       = 0.01 if use_xgb and use_rf and use_et and use_svr else 1.0
+print(f"ridge_alpha: {ridge_alpha}")
 
 # ───────── LOAD DATA ─────────
 # train_df = pd.read_csv("train_head.csv")
@@ -449,61 +450,6 @@ for t in range(n_tgt):
     final_pred[:, t] = final_ridge_model.predict(meta_test)
     oof_ensemble[:, t] = final_ridge_model.predict(meta_train)  # ensemble OOF predictions
     
-    
-# Calculate ensemble MAPE/MAE before optimization
-ensemble_metric_before = mean_absolute_percentage_error(y, oof_ensemble)
-print(f"\nENSEMBLE MAPE: {ensemble_metric_before:.4f}")
-
-# Initialize final predictions
-# if use_mape:
-# print("Optimizing ensemble predictions for MAPE...")
-
-# Optimize ensemble OOF predictions for MAPE calculation
-# oof_ensemble_optimized = oof_ensemble.copy()
-# final_pred_optimized = final_pred.copy()
-
-# Using this decreases score
-# for t in range(n_tgt):
-#     scale_factor = optimize_predictions_for_mape(oof_ensemble[:, t], y[:, t])
-#     oof_ensemble_optimized[:, t] *= scale_factor
-#     print(f"Target {t+1}: Scale factor = {scale_factor:.4f}")
-    
-#     # Apply the same optimization to final test predictions
-#     final_pred_optimized[:, t] *= scale_factor
-
-# # Calculate optimized ensemble MAPE
-# ensemble_metric_after = mean_absolute_percentage_error(y, oof_ensemble_optimized)
-# print(f"\nENSEMBLE MAPE (after optimization): {ensemble_metric_after:.4f}")
-# print(f"MAPE improvement: {((ensemble_metric_before - ensemble_metric_after) / ensemble_metric_before * 100):.2f}%")
-# else:
-#     # When using MAE, no post-processing optimization is needed
-#     print("\nUsing MAE - no post-processing optimization applied")
-#     oof_ensemble_optimized = oof_ensemble.copy()
-#     final_pred_optimized = final_pred.copy()
-
-# ───────── SUBMISSION ─────────
-# fname = "submission.csv"
-# pd.DataFrame(final_pred_optimized,
-#              columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
-#             ).assign(ID=test_ids).to_csv(fname, index=False)
-# print(f"\nSaved {fname}")
-# print(pd.read_csv(fname).head())
-
-
-# Apply clamping if is_clamp is not -1
-if is_clamp != -1:
-    # Create a mask for values with absolute value less than is_clamp
-    mask = np.abs(final_pred) < is_clamp
-    # Set those values to 0
-    final_pred[mask] = 0
-    print(f"Clamped {mask.sum()} values with absolute value < {is_clamp} to zero")
-
-fname = "submission.csv"
-pd.DataFrame(final_pred,
-             columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
-            ).assign(ID=test_ids).to_csv(fname, index=False)
-print(f"\nSaved {fname} (pre-optimized)")
-print(pd.read_csv(fname).head())
 
 # ───────── CATBOOST PREDICTIONS ─────────
 if use_cat:
@@ -525,3 +471,23 @@ if use_cat:
     print(f"CatBoost submission shape: {cat_submission_df.shape}")
     print("Sample CatBoost predictions:")
     print(cat_submission_df.head())
+    
+# Calculate ensemble MAPE/MAE before optimization
+ensemble_metric_before = mean_absolute_percentage_error(y, oof_ensemble)
+print(f"\nENSEMBLE MAPE: {ensemble_metric_before:.4f}")
+
+# Apply clamping if is_clamp is not -1
+if is_clamp != -1:
+    # Create a mask for values with absolute value less than is_clamp
+    mask = np.abs(final_pred) < is_clamp
+    # Set those values to 0
+    final_pred[mask] = 0
+    print(f"Clamped {mask.sum()} values with absolute value < {is_clamp} to zero")
+
+fname = "submission.csv"
+pd.DataFrame(final_pred,
+             columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
+            ).assign(ID=test_ids).to_csv(fname, index=False)
+print(f"\nSaved {fname} (pre-optimized)")
+print(pd.read_csv(fname).head())
+

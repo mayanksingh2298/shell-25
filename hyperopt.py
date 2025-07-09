@@ -405,29 +405,34 @@ def optimize_catboost(X, y, use_weights_in_loss=True):
     logger = setup_logger("catboost", use_weights_in_loss)
     logger.info("Optimizing CatBoost...")
     
-    def objective(trial):
+    def objective(trial: optuna.Trial):
         params = {
-            'iterations': trial.suggest_int('iterations', 500, 2000, step=100),
-            'learning_rate': trial.suggest_float('learning_rate', 0.01, 0.1, log=True),
-            'colsample_bylevel': trial.suggest_float("colsample_bylevel", 0.01, 0.1, log=True),
-            'depth': trial.suggest_int('depth', 4, 10),
-            'l2_leaf_reg': trial.suggest_float('l2_leaf_reg', 1, 10),
+            # 'iterations': trial.suggest_int('iterations', 500, 2000, step=100),
+            'iterations': 2000,
+            # 'learning_rate': trial.suggest_float('learning_rate', 0.01, 0.1, log=True),
+            'learning_rate': 0.03169715332510228,
+            # 'colsample_bylevel': trial.suggest_float("colsample_bylevel", 0, 1, step=0.1),
+            # 'depth': trial.suggest_int('depth', 4, 10),
+            'depth': 4,
+            # 'l2_leaf_reg': trial.suggest_float('l2_leaf_reg', 1, 10),
+            'l2_leaf_reg': 1.3737612982972793,
             'random_seed': SEED,
             'loss_function': 'RMSE',
             'eval_metric': 'MAPE',
-            'task_type': 'CPU',
+            'task_type': 'GPU',
             'od_type': 'Iter',
             'verbose': False,
-            'monotone_constraints': "(0,0,0,1,0)",
-            'early_stopping_rounds': trial.suggest_int('early_stopping_rounds', 50, 200, step=50),
+            # 'monotone_constraints': "(0,0,0,1,0)",
+            # 'early_stopping_rounds': trial.suggest_int('early_stopping_rounds', 50, 200, step=50),
+            'early_stopping_rounds': 150,
             "boosting_type": trial.suggest_categorical("boosting_type", ["Ordered", "Plain"]),
             "bootstrap_type": trial.suggest_categorical(
-                "bootstrap_type", ["Bayesian", "Bernoulli", "MVS"]
+                "bootstrap_type", ["Bayesian", "Bernoulli", "MVS", "Poisson"]
             ),
         }
         if params["bootstrap_type"] == "Bayesian":
-            params["bagging_temperature"] = trial.suggest_float("bagging_temperature", 0, 10)
-        elif params["bootstrap_type"] == "Bernoulli":
+            params["bagging_temperature"] = trial.suggest_float("bagging_temperature", 0, 1)
+        elif params["bootstrap_type"] == "Bernoulli" or params["bootstrap_type"] == "Poisson":
             params["subsample"] = trial.suggest_float("subsample", 0.1, 1, log=True)
         
         logger.info(f"Trial {trial.number}: Testing parameters {params}")
@@ -460,10 +465,10 @@ def optimize_catboost(X, y, use_weights_in_loss=True):
                     sample_weight=sample_weights,
                     eval_set=(X_val_fold, y_val_fold[:, t]),
                     verbose=False,
-                    callbacks=[pruning_callback],
+                    # callbacks=[pruning_callback],
                 )
                 # evoke pruning manually.
-                pruning_callback.check_pruned()
+                # pruning_callback.check_pruned()
                 
                 # Predict and evaluate
                 y_pred = model.predict(X_val_fold)
@@ -481,7 +486,8 @@ def optimize_catboost(X, y, use_weights_in_loss=True):
         return avg_cv_mape
     
     # Create and run study
-    study = optuna.create_study(pruner=optuna.pruners.MedianPruner(n_warmup_steps=10), direction='minimize')
+    # study = optuna.create_study(pruner=optuna.pruners.MedianPruner(n_warmup_steps=10), direction='minimize')
+    study = optuna.create_study(direction='minimize')
     
     # Enqueue current best parameters as first trial
     best_known_params = {
@@ -490,6 +496,7 @@ def optimize_catboost(X, y, use_weights_in_loss=True):
         'depth': 4,
         'l2_leaf_reg': 1.3737612982972793,
         'early_stopping_rounds': 150,
+        "monotone_constraints": "(0,0,0,1,0)",
     }
     
     logger.info(f"Enqueuing known good parameters as first trial: {best_known_params}")
