@@ -6,6 +6,7 @@ from sklearn.linear_model import Ridge
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.neural_network import MLPRegressor
+import pickle
 from sklearn.ensemble import RandomForestRegressor, ExtraTreesRegressor
 from sklearn.svm import SVR
 from xgboost import XGBRegressor
@@ -94,10 +95,24 @@ def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
     wmean = (F * P).sum(axis=1)                 # (rows, 10)
     wssquares = (F * P**2).sum(axis=1)
     wvar  = (F * (P - wmean[:, None, :])**2).sum(axis=1)
+    
+    # Harmonic mean (weighted)
+    epsilon = 1e-10  # To avoid division by zero
+    whmean = 1.0 / ((F / (P + epsilon)).sum(axis=1) + epsilon)
+    
+    # Log-sum-exp (weighted)
+    wlse = np.log(np.sum(F * np.exp(P), axis=1) + epsilon)
+    
+    # Weighted Root Mean Square
+    wrms = np.sqrt(wssquares)
 
     df[[f"wmean_prop{i+1}" for i in range(10)]] = wmean
     df[[f"wssquares_prop{i+1}" for i in range(10)]] = wssquares
     df[[f"wvar_prop{i+1}"  for i in range(10)]] = wvar
+
+    # df[["whmean_prop{i+1}" for i in range(10)]] = whmean
+    # df[["wlse_prop{i+1}" for i in range(10)]] = wlse
+    # df[["wrms_prop{i+1}" for i in range(10)]] = wrms
 
     # spread between Property1 & Property4 (index 0 & 3)
     # spread = (F[:, :, 0] * np.abs(P[:, :, 0] - P[:, :, 3])).sum(axis=1)
@@ -187,7 +202,7 @@ if remove_anomalies:
 feature_cols = train_df.columns[:55]
 blend_cols   = [c for c in train_df.columns if c.startswith("BlendProperty")]
 extra_cols   = [c for c in train_df.columns
-                if c.startswith(("wmean_", "wvar_", "wssquares_", "spread_", "rk_", "clr_", "max_", "min_", "range_", "blend_entropy", "high_comp"))]
+                if c.startswith(("wmean_", "wvar_", "wssquares_", "wlse_", "wrms_", "whmean_", "spread_", "rk_", "clr_", "max_", "min_", "range_", "blend_entropy", "high_comp"))]
 all_cols     = list(feature_cols) + (extra_cols if add_physics_feats else [])
 X      = train_df[all_cols].to_numpy()
 y      = train_df[blend_cols].to_numpy()
@@ -419,6 +434,33 @@ if is_mlp_enabled:
 final_pred = np.zeros((n_test, n_tgt))
 oof_ensemble = np.zeros((n_train, n_tgt))  # for ensemble MAPE calculation
 
+# save to pickle file
+data = {}
+for t in range(n_tgt):
+    if use_xgb:
+        data[f"oof_xgb_{t}"] = oof_xgb[:, t]
+        data[f"test_xgb_{t}"] = test_xgb[:, t]
+    if use_lgbm:
+        data[f"oof_lgb_{t}"] = oof_lgb[:, t]
+        data[f"test_lgb_{t}"] = test_lgb[:, t]
+    if use_cat:
+        data[f"oof_cat_{t}"] = oof_cat[:, t]
+        data[f"test_cat_{t}"] = test_cat[:, t]
+    if use_rf:
+        data[f"oof_rf_{t}"] = oof_rf[:, t]
+        data[f"test_rf_{t}"] = test_rf[:, t]
+    if use_et:
+        data[f"oof_et_{t}"] = oof_et[:, t]
+        data[f"test_et_{t}"] = test_et[:, t]
+    if use_svr:
+        data[f"oof_svr_{t}"] = oof_svr[:, t]
+        data[f"test_svr_{t}"] = test_svr[:, t]
+    if is_mlp_enabled:
+        data[f"oof_mlp_{t}"] = oof_mlp[:, t]
+        data[f"test_mlp_{t}"] = test_mlp[:, t]
+    pickle.dump(data, open("data.pkl", "wb"))
+
+cat_data = pickle.load(open("data_good_cat.pkl", "rb"))
 for t in range(n_tgt):
     features_train = []
     features_test = []
@@ -432,6 +474,10 @@ for t in range(n_tgt):
     if use_cat:
         features_train.append(oof_cat[:, t])
         features_test.append(test_cat[:, t])
+    # if cat_data:
+    #     features_train.append(cat_data[f"oof_cat_{t}"])
+    #     features_test.append(cat_data[f"test_cat_{t}"])
+        
     if use_rf:
         features_train.append(oof_rf[:, t])
         features_test.append(test_rf[:, t])
