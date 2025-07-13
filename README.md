@@ -54,9 +54,22 @@ using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0
 using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 [fold 20]-> 92.31
 
 
-TODOS:
+***** [use ridge, clamp = 1, 0.1 (when only mlp and cat)]
+using only CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 (with fraction spread features) -> 91.2
+using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 (with fraction spread features) -> 92.34
 
-- Synthethic blends
+
+TODOS:
+max and min features, fi*fj features
+
+ann
+
+kmeans clustering of individual components
+
+ft model and mlp layer improve
+
+Manual analysis of data for patterns
+
 
 multi class output: They also show high correlation between targets. HOW TO USE THIS INFORMATION.
 - train in order and correleated targets get input from previous

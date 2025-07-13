@@ -118,10 +118,24 @@ def load_data():
         wmean = (F * P).sum(axis=1)                 # (rows, 10)
         wssquares = (F * P**2).sum(axis=1)
         wvar  = (F * (P - wmean[:, None, :])**2).sum(axis=1)
+        
+        # Harmonic mean (weighted)
+        epsilon = 1e-10  # To avoid division by zero
+        whmean = 1.0 / ((F / (P + epsilon)).sum(axis=1) + epsilon)
+        
+        # Log-sum-exp (weighted)
+        wlse = np.log(np.sum(F * np.exp(P), axis=1) + epsilon)
+        
+        # Weighted Root Mean Square
+        wrms = np.sqrt(wssquares)
 
         df[[f"wmean_prop{i+1}" for i in range(10)]] = wmean
         df[[f"wssquares_prop{i+1}" for i in range(10)]] = wssquares
         df[[f"wvar_prop{i+1}"  for i in range(10)]] = wvar
+
+        # df[["whmean_prop{i+1}" for i in range(10)]] = whmean
+        # df[["wlse_prop{i+1}" for i in range(10)]] = wlse
+        # df[["wrms_prop{i+1}" for i in range(10)]] = wrms
 
         # spread between Property1 & Property4 (index 0 & 3)
         # spread = (F[:, :, 0] * np.abs(P[:, :, 0] - P[:, :, 3])).sum(axis=1)
@@ -175,16 +189,56 @@ def load_data():
         for i, col in enumerate(frac_cols):
             df[f"clr_{col}"] = clr_values[:, i]
 
+        # Add entropy as a blend-diversity feature
+        # Formula: Entropy = -Σx ln(x) where x are the component fractions
+        # Higher entropy indicates more diverse blends
+        
+        # Extract fraction columns and ensure no zeros (use epsilon to avoid log(0))
+        # fractions = df[frac_cols].values
+        # fractions_safe = np.maximum(fractions, epsilon)
+        
+        # # Calculate entropy for each row: -Σx ln(x)
+        # entropy = -np.sum(fractions_safe * np.log(fractions_safe), axis=1)
+        
+        # # Add entropy feature to dataframe
+        # df["blend_entropy"] = entropy
+
         rk_df = pd.DataFrame(rk_features, columns=rk_columns, index=df.index)
         df = pd.concat([df, rk_df], axis=1)
 
+        # Add max, min, and range of component fractions
+        # These features capture the extremes and spread of component fractions
+        df['max_frac'] = df[frac_cols].max(axis=1)
+        df['min_frac'] = df[frac_cols].min(axis=1)
+        df['range_frac'] = df['max_frac'] - df['min_frac']
+    
+        # Add product terms for component fractions (fi * fj)
+        # These capture interaction effects between component fractions
+        # for i in range(5):
+        #     for j in range(i+1, 5):
+        #         col_i = f"Component{i+1}_fraction"
+        #         col_j = f"Component{j+1}_fraction"
+        #         df[f"frac_prod_{i+1}_{j+1}"] = df[col_i] * df[col_j]
+        
+        # # Add squared fraction terms
+        # for i in range(5):
+        #     col = f"Component{i+1}_fraction"
+        #     df[f"frac_sq_{i+1}"] = df[col] ** 2
+
+        # Add to feature engineering
+        # df['high_comp4'] = (df['Component4_fraction'] > 0.4).astype(int)
+        # df['high_comp2'] = (df['Component2_fraction'] > 0.4).astype(int) 
+        # df['high_comp3'] = (df['Component3_fraction'] > 0.4).astype(int)
+
         return df
+    
     train_df = add_phys_feats(train_df.copy())
     
     # Split features/targets
     feature_cols = train_df.columns[:55]
-    blend_cols = [c for c in train_df.columns if c.startswith("BlendProperty")]
-    extra_cols = [c for c in train_df.columns if c.startswith(("wmean_", "wvar_", "spread_", "rk_"))]
+    blend_cols   = [c for c in train_df.columns if c.startswith("BlendProperty")]
+    extra_cols   =   [c for c in train_df.columns
+                if c.startswith(("wmean_", "wvar_", "wssquares_", "wlse_", "wrms_", "whmean_", "spread_", "rk_", "clr_", "max_", "min_", "range_", "blend_entropy", "high_comp", "max_frac", "min_frac", "range_frac"))]
     all_cols = list(feature_cols) + extra_cols
     
     X = train_df[all_cols].to_numpy()
@@ -419,10 +473,10 @@ def optimize_catboost(X, y, use_weights_in_loss=True):
             'random_seed': SEED,
             'loss_function': 'RMSE',
             'eval_metric': 'MAPE',
-            'task_type': 'GPU',
+            'task_type': 'CPU',
             'od_type': 'Iter',
             'verbose': False,
-            # 'monotone_constraints': "(0,0,0,1,0)",
+            'monotone_constraints': "(0,0,0,1,0)",
             # 'early_stopping_rounds': trial.suggest_int('early_stopping_rounds', 50, 200, step=50),
             'early_stopping_rounds': 150,
             "boosting_type": trial.suggest_categorical("boosting_type", ["Ordered", "Plain"]),
@@ -468,7 +522,7 @@ def optimize_catboost(X, y, use_weights_in_loss=True):
                     # callbacks=[pruning_callback],
                 )
                 # evoke pruning manually.
-                # pruning_callback.check_pruned()
+                pruning_callback.check_pruned()
                 
                 # Predict and evaluate
                 y_pred = model.predict(X_val_fold)
@@ -486,7 +540,7 @@ def optimize_catboost(X, y, use_weights_in_loss=True):
         return avg_cv_mape
     
     # Create and run study
-    # study = optuna.create_study(pruner=optuna.pruners.MedianPruner(n_warmup_steps=10), direction='minimize')
+    study = optuna.create_study(pruner=optuna.pruners.MedianPruner(n_warmup_steps=10), direction='minimize')
     study = optuna.create_study(direction='minimize')
     
     # Enqueue current best parameters as first trial

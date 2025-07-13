@@ -65,11 +65,34 @@ def train_custom_mlp(X_train, y_train, X_val, y_val, use_weights_in_loss=True, d
     y_train_tensor = torch.FloatTensor(y_train)
     X_val_tensor = torch.FloatTensor(X_val_scaled)
     y_val_tensor = torch.FloatTensor(y_val)
+    # # Create model
+    # model = CustomMLP(
+    #     input_size=X_train.shape[1], 
+    #     hidden_sizes=[256], 
+    #     output_size=y_train.shape[1],
+    #     dropout=0.3679797781109376
+    # )
     
+    # # Create optimizer, directly use parameters from config
+    # optimizer = optim.Adam(
+    #     model.parameters(), 
+    #     lr=0.0008996091675128807, 
+    #     weight_decay=3.088901781108087e-06
+    # )
+
+
     # Create model
-    model = CustomMLP(input_size=X_train.shape[1], output_size=y_train.shape[1])
-    optimizer = optim.Adam(model.parameters(), lr=0.001867988633725838, weight_decay=7.584569626908949e-05)
+    model = CustomMLP(
+        input_size=X_train.shape[1], 
+        output_size=y_train.shape[1],
+    )
     
+    # Create optimizer, directly use parameters from config
+    optimizer = optim.Adam(
+        model.parameters(), 
+        lr=0.001867988633725838, 
+        weight_decay=7.584569626908949e-05
+    )
     # Select loss function based on use_weights_in_loss flag
     if use_weights_in_loss:
         criterion = WeightedMSELoss()

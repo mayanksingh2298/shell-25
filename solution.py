@@ -17,6 +17,7 @@ from scipy.optimize import minimize
 import torch
 from utils import train_custom_mlp, optimize_predictions_for_mape, weighted_mse_objective, mse_objective
 # Set torch to use single thread to avoid segmentation faults
+SYNTHETIC_PATH = "synthetic_blends.csv"
 torch.set_num_threads(1)
 
 is_gpu            = False     # True → GPU trees & CatBoost
@@ -29,6 +30,8 @@ add_physics_feats = True      # weighted-mean/var + spread features
 drop_frac_cols    = False     # drop fraction columns from dataframe
 
 # ───────── FLAGS ─────────
+use_syn_to_train  = False
+predict_syn       = False
 use_xgb           = False      # include XGBoost?
 use_rf            = False      # include Random Forest?
 use_et            = False      # include Extra Trees?
@@ -183,6 +186,25 @@ def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
     rk_df = pd.DataFrame(rk_features, columns=rk_columns, index=df.index)
     df = pd.concat([df, rk_df], axis=1)
 
+    # Add max, min, and range of component fractions
+    # These features capture the extremes and spread of component fractions
+    df['max_frac'] = df[frac_cols].max(axis=1)
+    df['min_frac'] = df[frac_cols].min(axis=1)
+    df['range_frac'] = df['max_frac'] - df['min_frac']
+ 
+    # Add product terms for component fractions (fi * fj)
+    # These capture interaction effects between component fractions
+    # for i in range(5):
+    #     for j in range(i+1, 5):
+    #         col_i = f"Component{i+1}_fraction"
+    #         col_j = f"Component{j+1}_fraction"
+    #         df[f"frac_prod_{i+1}_{j+1}"] = df[col_i] * df[col_j]
+    
+    # # Add squared fraction terms
+    # for i in range(5):
+    #     col = f"Component{i+1}_fraction"
+    #     df[f"frac_sq_{i+1}"] = df[col] ** 2
+
     # Add to feature engineering
     # df['high_comp4'] = (df['Component4_fraction'] > 0.4).astype(int)
     # df['high_comp2'] = (df['Component2_fraction'] > 0.4).astype(int) 
@@ -202,10 +224,37 @@ if remove_anomalies:
 feature_cols = train_df.columns[:55]
 blend_cols   = [c for c in train_df.columns if c.startswith("BlendProperty")]
 extra_cols   = [c for c in train_df.columns
-                if c.startswith(("wmean_", "wvar_", "wssquares_", "wlse_", "wrms_", "whmean_", "spread_", "rk_", "clr_", "max_", "min_", "range_", "blend_entropy", "high_comp"))]
+                if c.startswith(("wmean_", "wvar_", "wssquares_", "wlse_", "wrms_", "whmean_", "spread_", "rk_", "clr_", "max_", "min_", "range_", "blend_entropy", "high_comp", "max_frac", "min_frac", "range_frac", "frac_prod_", "frac_sq_"))]
 all_cols     = list(feature_cols) + (extra_cols if add_physics_feats else [])
+
+
+
+# --- SYNTHETIC BLENDS PREDICTION ---
+print("\nProcessing synthetic_blends.csv for ensemble predictions...")
+syn_df = pd.read_csv(SYNTHETIC_PATH)
+# Feature engineering (same as for test)
+syn_feats = add_phys_feats(syn_df.copy())
+# Use the same feature columns as for test
+syn_X = syn_feats[all_cols].to_numpy()
+syn_y = syn_df[blend_cols].to_numpy()
+
 X      = train_df[all_cols].to_numpy()
 y      = train_df[blend_cols].to_numpy()
+
+if use_syn_to_train:
+    # Sample 20% of synthetic data
+    np.random.seed(SEED)
+    sample_size = int(0.02 * syn_X.shape[0])
+    sample_indices = np.random.choice(syn_X.shape[0], size=sample_size, replace=False)
+    syn_X = syn_X[sample_indices]
+    syn_y = syn_y[sample_indices]
+    print(f"Sampled {sample_size} rows ({sample_size/syn_df.shape[0]:.1%}) from synthetic data")
+    X = np.concatenate([X, syn_X], axis=0)
+    y = np.concatenate([y, syn_y], axis=0)
+
+print(f"X shape: {X.shape}")
+print(f"y shape: {y.shape}")
+
 X_test = test_feats[all_cols].to_numpy()
 n_tgt   = y.shape[1]
 n_train, n_test = X.shape[0], X_test.shape[0]
@@ -216,24 +265,31 @@ kf = KFold(n_splits=N_SPLITS, shuffle=True, random_state=SEED)
 if use_xgb:
     oof_xgb = np.zeros((n_train, n_tgt))
     test_xgb = np.zeros((n_test, n_tgt))
+    syn_xgb = np.zeros((syn_X.shape[0], n_tgt))
 if use_lgbm:
     oof_lgb = np.zeros((n_train, n_tgt))
     test_lgb = np.zeros((n_test, n_tgt))
+    syn_lgb = np.zeros((syn_X.shape[0], n_tgt))
 if use_cat:
     oof_cat = np.zeros((n_train, n_tgt))
     test_cat = np.zeros((n_test, n_tgt))
+    syn_cat = np.zeros((syn_X.shape[0], n_tgt))
 if use_rf:
     oof_rf = np.zeros((n_train, n_tgt))
     test_rf = np.zeros((n_test, n_tgt))
+    syn_rf = np.zeros((syn_X.shape[0], n_tgt))
 if use_et:
     oof_et = np.zeros((n_train, n_tgt))
     test_et = np.zeros((n_test, n_tgt))
+    syn_et = np.zeros((syn_X.shape[0], n_tgt))
 if use_svr:
     oof_svr = np.zeros((n_train, n_tgt))
     test_svr = np.zeros((n_test, n_tgt))
+    syn_svr = np.zeros((syn_X.shape[0], n_tgt))
 if is_mlp_enabled:
     oof_mlp  = np.zeros((n_train, n_tgt))
     test_mlp = np.zeros((n_test,  n_tgt))
+    syn_mlp = np.zeros((syn_X.shape[0], n_tgt))
 
 # ───────── CV LOOP ─────────
 for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
@@ -264,6 +320,7 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
                     verbose=False)
             oof_xgb[val_idx, t] = xgb.predict(X_val)
             test_xgb[:, t]     += xgb.predict(X_test) / N_SPLITS
+            syn_xgb[:, t]     += xgb.predict(syn_X) / N_SPLITS
 
 
 
@@ -289,7 +346,7 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
                     sample_weight=sample_weights,)
             oof_lgb[val_idx, t] = lgb.predict(X_val)
             test_lgb[:, t]     += lgb.predict(X_test) / N_SPLITS
-
+            syn_lgb[:, t]     += lgb.predict(syn_X) / N_SPLITS
 
         # CatBoost
         if use_cat:
@@ -325,7 +382,7 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
                     sample_weight=sample_weights)
             oof_cat[val_idx, t] = cat.predict(X_val)
             test_cat[:, t]     += cat.predict(X_test) / N_SPLITS
-
+            syn_cat[:, t]     += cat.predict(syn_X) / N_SPLITS
         # Random Forest
         if use_rf:
             # Calculate sample weights for weighted MSE
@@ -341,7 +398,7 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
             rf.fit(X_tr, y_tr[:, t], sample_weight=sample_weights)
             oof_rf[val_idx, t] = rf.predict(X_val)
             test_rf[:, t]     += rf.predict(X_test) / N_SPLITS
-
+            syn_rf[:, t]     += rf.predict(syn_X) / N_SPLITS
         # Extra Trees
         if use_et:
             # Calculate sample weights for weighted MSE
@@ -357,7 +414,7 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
             et.fit(X_tr, y_tr[:, t], sample_weight=sample_weights)
             oof_et[val_idx, t] = et.predict(X_val)
             test_et[:, t]     += et.predict(X_test) / N_SPLITS
-
+            syn_et[:, t]     += et.predict(syn_X) / N_SPLITS
         # SVR
         if use_svr:
             # For SVR, we need to scale the features first
@@ -377,7 +434,7 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
             svr.fit(X_tr_scaled, y_tr[:, t], sample_weight=sample_weights)
             oof_svr[val_idx, t] = svr.predict(X_val_scaled)
             test_svr[:, t]     += svr.predict(X_test_scaled) / N_SPLITS
-
+            syn_svr[:, t]     += svr.predict(syn_X) / N_SPLITS
 
     # single MLP per fold with custom loss (weighted MSE or standard MSE)
     if is_mlp_enabled:
@@ -396,7 +453,7 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
             X_test_scaled = scaler.transform(X_test)
             X_test_tensor = torch.FloatTensor(X_test_scaled)
             test_mlp[:, :] += model(X_test_tensor).numpy() / N_SPLITS
-
+            syn_mlp[:, :] += model(torch.FloatTensor(scaler.transform(syn_X))).numpy() / N_SPLITS
         print()
         print(f"Fold {fold} MLP MAPE: {mean_absolute_percentage_error(y_val, oof_mlp[val_idx, :]):.4f}")
     
@@ -432,6 +489,8 @@ if is_mlp_enabled:
 
 # ───────── STACKING ─────────
 final_pred = np.zeros((n_test, n_tgt))
+syn_preds = np.zeros((syn_X.shape[0], n_tgt))
+
 oof_ensemble = np.zeros((n_train, n_tgt))  # for ensemble MAPE calculation
 
 # save to pickle file
@@ -460,20 +519,24 @@ for t in range(n_tgt):
         data[f"test_mlp_{t}"] = test_mlp[:, t]
     pickle.dump(data, open("data.pkl", "wb"))
 
-cat_data = pickle.load(open("data_good_cat.pkl", "rb"))
+# cat_data = pickle.load(open("data_good_cat.pkl", "rb"))
 for t in range(n_tgt):
     features_train = []
     features_test = []
+    features_syn = []
     
     if use_xgb:
         features_train.append(oof_xgb[:, t])
         features_test.append(test_xgb[:, t])
+        features_syn.append(syn_xgb[:, t])
     if use_lgbm:
         features_train.append(oof_lgb[:, t])
         features_test.append(test_lgb[:, t])
+        features_syn.append(syn_lgb[:, t])
     if use_cat:
         features_train.append(oof_cat[:, t])
         features_test.append(test_cat[:, t])
+        features_syn.append(syn_cat[:, t])
     # if cat_data:
     #     features_train.append(cat_data[f"oof_cat_{t}"])
     #     features_test.append(cat_data[f"test_cat_{t}"])
@@ -481,21 +544,27 @@ for t in range(n_tgt):
     if use_rf:
         features_train.append(oof_rf[:, t])
         features_test.append(test_rf[:, t])
+        features_syn.append(syn_rf[:, t])
     if use_et:
         features_train.append(oof_et[:, t])
         features_test.append(test_et[:, t])
+        features_syn.append(syn_et[:, t])
     if use_svr:
         features_train.append(oof_svr[:, t])
         features_test.append(test_svr[:, t])
+        features_syn.append(syn_svr[:, t])
     if is_mlp_enabled:
         features_train.append(oof_mlp[:, t])
         features_test.append(test_mlp[:, t])
+        features_syn.append(syn_mlp[:, t])
 
     meta_train = np.column_stack(features_train)
     meta_test  = np.column_stack(features_test)
+    meta_syn   = np.column_stack(features_syn)
     final_ridge_model = Ridge(alpha=ridge_alpha).fit(meta_train, y[:, t])
     final_pred[:, t] = final_ridge_model.predict(meta_test)
     oof_ensemble[:, t] = final_ridge_model.predict(meta_train)  # ensemble OOF predictions
+    syn_preds[:, t] = final_ridge_model.predict(meta_syn)
     
 
 # ───────── CATBOOST PREDICTIONS ─────────
@@ -518,6 +587,26 @@ if use_cat:
     print(f"CatBoost submission shape: {cat_submission_df.shape}")
     print("Sample CatBoost predictions:")
     print(cat_submission_df.head())
+
+if is_mlp_enabled:
+    # Store CatBoost predictions in the requested variable
+    mlp_boost_preds = test_mlp.copy()
+    
+    # Apply clamping to CatBoost predictions if enabled
+    if is_clamp != -1:
+        mask_mlp = np.abs(mlp_boost_preds) < is_clamp
+        mlp_boost_preds[mask_mlp] = 0
+        print(f"Clamped {mask_mlp.sum()} MLP values with absolute value < {is_clamp} to zero")
+    
+    # Save CatBoost-only submission
+    mlp_submission_df = pd.DataFrame(mlp_boost_preds,
+                                   columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)])
+    mlp_submission_df['ID'] = test_ids
+    mlp_submission_df.to_csv('submission_mlp.csv', index=False)
+    print(f"\nSaved MLP predictions to 'submission_mlp.csv'")
+    print(f"MLP submission shape: {mlp_submission_df.shape}")
+    print("Sample MLP predictions:")
+    print(mlp_submission_df.head())
     
 # Calculate ensemble MAPE/MAE before optimization
 ensemble_metric_before = mean_absolute_percentage_error(y, oof_ensemble)
@@ -537,4 +626,12 @@ pd.DataFrame(final_pred,
             ).assign(ID=test_ids).to_csv(fname, index=False)
 print(f"\nSaved {fname} (pre-optimized)")
 print(pd.read_csv(fname).head())
+
+# --- SYNTHETIC BLENDS PREDICTION ---
+if predict_syn:
+    print("\Writing syn preds to synthetic_blends.csv for ensemble predictions...")
+    for i, col in enumerate(blend_cols):
+        syn_df[col] = syn_preds[:, i]
+    syn_df.to_csv(SYNTHETIC_PATH, index=False)
+    print(f"Synthetic blend predictions written to {SYNTHETIC_PATH}")
 

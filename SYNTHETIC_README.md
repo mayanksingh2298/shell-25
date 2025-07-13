@@ -4,7 +4,6 @@ Create a new Python file called  make_synthetic_blends.py  at the project root.
 
 Goal  
 - Generate 8 000 synthetic blend rows that match the statistical structure of train.csv (5 fraction columns + 50 z-scored component-property columns).  
-- Pseudo-label those rows with my already-trained CatBoost model best_cat.cbm.  
 - Save the result as  synthetic_blends.csv  with the SAME column order as train.csv plus the 10 predicted BlendProperty* targets.
 
 Details & steps  
