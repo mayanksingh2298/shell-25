@@ -32,13 +32,13 @@ drop_frac_cols    = False     # drop fraction columns from dataframe
 # ───────── FLAGS ─────────
 use_syn_to_train  = False
 predict_syn       = False
-use_xgb           = False      # include XGBoost?
-use_rf            = False      # include Random Forest?
-use_et            = False      # include Extra Trees?
-use_svr           = False      # include SVR?
+use_xgb           = True      # include XGBoost?
+use_rf            = True      # include Random Forest?
+use_et            = True      # include Extra Trees?
+use_svr           = True      # include SVR?
 N_SPLITS, SEED    = 5, 42
 ridge_alpha       = 0.01 if use_xgb and use_rf and use_et and use_svr else 1.0
-is_clamp          = 0.076 if use_xgb and use_rf and use_et and use_svr else 0.1
+is_clamp          = -1 if use_xgb and use_rf and use_et and use_svr else 0.1
 print(f"ridge_alpha: {ridge_alpha}")
 print(f"is_clamp: {is_clamp}")
 
@@ -188,9 +188,9 @@ def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
 
     # Add max, min, and range of component fractions
     # These features capture the extremes and spread of component fractions
-    df['max_frac'] = df[frac_cols].max(axis=1)
-    df['min_frac'] = df[frac_cols].min(axis=1)
-    df['range_frac'] = df['max_frac'] - df['min_frac']
+    # df['max_frac'] = df[frac_cols].max(axis=1)
+    # df['min_frac'] = df[frac_cols].min(axis=1)
+    # df['range_frac'] = df['max_frac'] - df['min_frac']
  
     # Add product terms for component fractions (fi * fj)
     # These capture interaction effects between component fractions

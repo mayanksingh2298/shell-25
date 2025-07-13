@@ -56,39 +56,25 @@ using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0
 
 ***** [use ridge, clamp = 1, 0.1 (when only mlp and cat)]
 using only CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 (with fraction spread features) -> 91.2
-using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 (with fraction spread features) -> 92.34
+
+***** setting clamp to -1 (will do later) ****
+using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 -> 87.30
 
 
 TODOS:
-max and min features, fi*fj features
+Check training code is correct (check training loop and check validation happening during training or not)
 
-ann
+ft model
 
-kmeans clustering of individual components
-
-ft model and mlp layer improve
+feature engineering and hyperparametes for SPECIC TECHs INDIVIDUALLY
 
 Manual analysis of data for patterns
 
-
-multi class output: They also show high correlation between targets. HOW TO USE THIS INFORMATION.
-- train in order and correleated targets get input from previous
-
-"Tried a bunch of models, but LightGBM gave me the best starting score. Then did some feature engineering (non-linear combos + blend-inspired stuff) which pushed me to ~0.79. After that, tried ANN :small improvement. Then moved to Transformer models (XYZ) then it improve more"
-FT-Transformer
-
-
 Instead of solving regressin; what other smaller problem can i solve?
 
-4. Analysis of prop values in a sheet
 
-5. look at chatgpt researches: Find me all relevant researches for optimizing this...
-
-5. Look up catboost finetuning guide
-
-7. Improve MLP hyperparams or whatever
-
-4. Think about clamping to 0?
+[FINAL LATER]
+4. Think about clamping to 0? [think about clamping only when underconfident!]
     clamping (< 0.1) adds 3 points in final score. think about clamping only when underconfident!
 
 5. stacking 5 different catboosters (different seeds)
