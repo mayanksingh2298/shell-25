@@ -99,9 +99,13 @@ def train_custom_mlp(X_train, y_train, X_val, y_val, use_weights_in_loss=True, d
 
 
     # Create model
+    try:
+        output_size = y_train.shape[1]
+    except:
+        output_size = 1
     model = CustomMLP(
         input_size=X_train.shape[1], 
-        output_size=y_train.shape[1],
+        output_size=output_size,
         hidden_sizes=[64,],
         dropout=0.1
     )
@@ -118,9 +122,9 @@ def train_custom_mlp(X_train, y_train, X_val, y_val, use_weights_in_loss=True, d
     if use_weights_in_loss:
         criterion = WeightedMSELoss()
     else:
-        # criterion = nn.MSELoss()  # Standard MSE loss
+        criterion = nn.MSELoss()  # Standard MSE loss
         # criterion = MAPELoss()  # Standard MSE loss
-        criterion = WeightedMSELoss()  # Standard MSE loss
+        # criterion = WeightedMSELoss()  # Standard MSE loss
     
     # Training loop
     best_val_loss = float('inf')
@@ -129,6 +133,7 @@ def train_custom_mlp(X_train, y_train, X_val, y_val, use_weights_in_loss=True, d
     best_epoch = -1
     
     for epoch in tqdm(range(epochs), desc="Training MLP epochs"):
+    # for epoch in range(epochs):
         # Training
         model.train()
         batch_size = 64  # Define batch size
@@ -145,6 +150,9 @@ def train_custom_mlp(X_train, y_train, X_val, y_val, use_weights_in_loss=True, d
             
             optimizer.zero_grad()
             batch_pred = model(X_batch)
+            # If y_batch is one-dimensional, add another dimension
+            if len(y_batch.shape) == 1:
+                y_batch = y_batch.unsqueeze(1)
             batch_loss = criterion(batch_pred, y_batch)
             batch_loss.backward()
             optimizer.step()

@@ -21,9 +21,9 @@ SYNTHETIC_PATH = "synthetic_blends.csv"
 torch.set_num_threads(1)
 
 is_gpu            = False     # True → GPU trees & CatBoost
-use_lgbm          = True      # include LightGBM?
+use_lgbm          = False      # include LightGBM?
 use_cat           = True      # include CatBoost?
-is_mlp_enabled    = True      # include MLP branch?
+is_mlp_enabled    = False      # include MLP branch?
 use_weights_in_loss = False    # False → weighted MSE (1/|y| weights), False → standard MSE
 remove_anomalies  = False
 add_physics_feats = True      # weighted-mean/var + spread features
@@ -32,10 +32,11 @@ drop_frac_cols    = False     # drop fraction columns from dataframe
 # ───────── FLAGS ─────────
 use_syn_to_train  = False
 predict_syn       = False
-use_xgb           = True      # include XGBoost?
-use_rf            = True      # include Random Forest?
-use_et            = True      # include Extra Trees?
-use_svr           = True      # include SVR?
+use_independent_mlp = True
+use_xgb           = False      # include XGBoost?
+use_rf            = False      # include Random Forest?
+use_et            = False      # include Extra Trees?
+use_svr           = False      # include SVR?
 N_SPLITS, SEED    = 5, 42
 ridge_alpha       = 0.01 if use_xgb and use_rf and use_et and use_svr else 1.0
 is_clamp          = -1 if use_xgb and use_rf and use_et and use_svr else -1
@@ -371,6 +372,10 @@ if is_mlp_enabled:
     oof_mlp  = np.zeros((n_train, n_tgt))
     test_mlp = np.zeros((n_test,  n_tgt))
     syn_mlp = np.zeros((syn_X.shape[0], n_tgt))
+if use_independent_mlp:
+    oof_mlp_ind = np.zeros((n_train, n_tgt))
+    test_mlp_ind = np.zeros((n_test,  n_tgt))
+    syn_mlp_ind = np.zeros((syn_X.shape[0], n_tgt))
 
 # ───────── CV LOOP ─────────
 for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
@@ -638,12 +643,36 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
             print(mean_absolute_percentage_error(y_val[:, t], oof_svr[val_idx, t]))
             # import pdb;pdb.set_trace()
 
+            # single MLP per fold with custom loss (weighted MSE or standard MSE)
+        if use_independent_mlp:
+            # Train custom MLP with appropriate loss function
+            X_tr_mlp = X_tr[:,:index_original]
+            X_val_mlp = X_val[:,:index_original]
+            model = train_custom_mlp(X_tr_mlp, y_tr[:, t], X_val_mlp, y_val[:, t], use_weights_in_loss=False, device='cpu', verbose=False)
+            
+            # Make predictions
+            model.eval()
+            with torch.no_grad():
+                # OOF predictions
+                # X_val_scaled = scaler.transform(X_val)
+                X_val_tensor = torch.FloatTensor(X_val_mlp)
+                oof_mlp_ind[val_idx, t] = model(X_val_tensor).squeeze(1).numpy()
+                
+                # Test predictions
+                # X_test_scaled = scaler.transform(X_test)
+                X_test_tensor = torch.FloatTensor(X_test[:,:index_original])
+                test_mlp_ind[:, t] += model(X_test_tensor).squeeze(1).numpy() / N_SPLITS
+                # syn_mlp[:, :] += model(torch.FloatTensor(scaler.transform(syn_X))).numpy() / N_SPLITS
+            print()
+            print(f"Fold {fold} ind MLP MAPE: {mean_absolute_percentage_error(y_val[:, t], oof_mlp_ind[val_idx, t]):.4f}")
+            # import pdb;pdb.set_trace()
+
     # single MLP per fold with custom loss (weighted MSE or standard MSE)
     if is_mlp_enabled:
         # Train custom MLP with appropriate loss function
         X_tr_mlp = X_tr[:,:index_original]
         X_val_mlp = X_val[:,:index_original]
-        model = train_custom_mlp(X_tr_mlp, y_tr, X_val_mlp, y_val, use_weights_in_loss=use_weights_in_loss, device='cpu', verbose=False)
+        model = train_custom_mlp(X_tr_mlp, y_tr, X_val_mlp, y_val, use_weights_in_loss=True, device='cpu', verbose=False)
         
         # Make predictions
         model.eval()
@@ -661,6 +690,8 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
         print()
         print(f"Fold {fold} MLP MAPE: {mean_absolute_percentage_error(y_val, oof_mlp[val_idx, :]):.4f}")
         # import pdb;pdb.set_trace()
+    if use_independent_mlp:
+        print(f"Fold {fold} ind MLP MAPE: {mean_absolute_percentage_error(y_val, oof_mlp_ind[val_idx, :]):.4f}")
     if use_xgb:
         print(f"Fold {fold} XGB MAPE: {mean_absolute_percentage_error(y_val, oof_xgb[val_idx, :]):.4f}")
     if use_lgbm:
@@ -690,6 +721,8 @@ if use_svr:
     print(" SVR :", mean_absolute_percentage_error(y, oof_svr))
 if is_mlp_enabled:
     print(" MLP :", mean_absolute_percentage_error(y, oof_mlp))
+if use_independent_mlp:
+    print(" ind MLP :", mean_absolute_percentage_error(y, oof_mlp_ind))
 
 # ───────── STACKING ─────────
 final_pred = np.zeros((n_test, n_tgt))
@@ -721,6 +754,9 @@ for t in range(n_tgt):
     if is_mlp_enabled:
         data[f"oof_mlp_{t}"] = oof_mlp[:, t]
         data[f"test_mlp_{t}"] = test_mlp[:, t]
+    if use_independent_mlp:
+        data[f"oof_mlp_ind_{t}"] = oof_mlp_ind[:, t]
+        data[f"test_mlp_ind_{t}"] = test_mlp_ind[:, t]
     pickle.dump(data, open("data.pkl", "wb"))
 
 # cat_data = pickle.load(open("data_good_cat.pkl", "rb"))
@@ -762,6 +798,11 @@ for t in range(n_tgt):
         features_test.append(test_mlp[:, t])
         features_syn.append(syn_mlp[:, t])
 
+    if use_independent_mlp:
+        features_train.append(oof_mlp_ind[:, t])
+        features_test.append(test_mlp_ind[:, t])
+        features_syn.append(syn_mlp_ind[:, t])
+
     meta_train = np.column_stack(features_train)
     meta_test  = np.column_stack(features_test)
     meta_syn   = np.column_stack(features_syn)
@@ -772,45 +813,45 @@ for t in range(n_tgt):
     
 
 # ───────── CATBOOST PREDICTIONS ─────────
-if use_cat:
-    # Store CatBoost predictions in the requested variable
-    cat_boost_preds = test_cat.copy()
+# if use_cat:
+#     # Store CatBoost predictions in the requested variable
+#     cat_boost_preds = test_cat.copy()
     
-    # Apply clamping to CatBoost predictions if enabled
-    if is_clamp != -1:
-        mask_cat = np.abs(cat_boost_preds) < is_clamp
-        cat_boost_preds[mask_cat] = 0
-        print(f"Clamped {mask_cat.sum()} CatBoost values with absolute value < {is_clamp} to zero")
+#     # Apply clamping to CatBoost predictions if enabled
+#     if is_clamp != -1:
+#         mask_cat = np.abs(cat_boost_preds) < is_clamp
+#         cat_boost_preds[mask_cat] = 0
+#         print(f"Clamped {mask_cat.sum()} CatBoost values with absolute value < {is_clamp} to zero")
     
-    # Save CatBoost-only submission
-    cat_submission_df = pd.DataFrame(cat_boost_preds,
-                                   columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)])
-    cat_submission_df['ID'] = test_ids
-    cat_submission_df.to_csv('submission_cat.csv', index=False)
-    print(f"\nSaved CatBoost predictions to 'submission_cat.csv'")
-    print(f"CatBoost submission shape: {cat_submission_df.shape}")
-    print("Sample CatBoost predictions:")
-    print(cat_submission_df.head())
+#     # Save CatBoost-only submission
+#     cat_submission_df = pd.DataFrame(cat_boost_preds,
+#                                    columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)])
+#     cat_submission_df['ID'] = test_ids
+#     cat_submission_df.to_csv('submission_cat.csv', index=False)
+#     print(f"\nSaved CatBoost predictions to 'submission_cat.csv'")
+#     print(f"CatBoost submission shape: {cat_submission_df.shape}")
+#     print("Sample CatBoost predictions:")
+#     print(cat_submission_df.head())
 
-if is_mlp_enabled:
-    # Store MLP predictions in the requested variable
-    mlp_boost_preds = test_mlp.copy()
+# if is_mlp_enabled:
+#     # Store MLP predictions in the requested variable
+#     mlp_boost_preds = test_mlp.copy()
     
-    # Apply clamping to MLP predictions if enabled
-    if is_clamp != -1:
-        mask_mlp = np.abs(mlp_boost_preds) < is_clamp
-        mlp_boost_preds[mask_mlp] = 0
-        print(f"Clamped {mask_mlp.sum()} MLP values with absolute value < {is_clamp} to zero")
+#     # Apply clamping to MLP predictions if enabled
+#     if is_clamp != -1:
+#         mask_mlp = np.abs(mlp_boost_preds) < is_clamp
+#         mlp_boost_preds[mask_mlp] = 0
+#         print(f"Clamped {mask_mlp.sum()} MLP values with absolute value < {is_clamp} to zero")
     
-    # Save MLP-only submission
-    mlp_submission_df = pd.DataFrame(mlp_boost_preds,
-                                   columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)])
-    mlp_submission_df['ID'] = test_ids
-    mlp_submission_df.to_csv('submission_mlp.csv', index=False)
-    print(f"\nSaved MLP predictions to 'submission_mlp.csv'")
-    print(f"MLP submission shape: {mlp_submission_df.shape}")
-    print("Sample MLP predictions:")
-    print(mlp_submission_df.head())
+#     # Save MLP-only submission
+#     mlp_submission_df = pd.DataFrame(mlp_boost_preds,
+#                                    columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)])
+#     mlp_submission_df['ID'] = test_ids
+#     mlp_submission_df.to_csv('submission_mlp.csv', index=False)
+#     print(f"\nSaved MLP predictions to 'submission_mlp.csv'")
+#     print(f"MLP submission shape: {mlp_submission_df.shape}")
+#     print("Sample MLP predictions:")
+#     print(mlp_submission_df.head())
     
 # Calculate ensemble MAPE/MAE before optimization
 ensemble_metric_before = mean_absolute_percentage_error(y, oof_ensemble)
@@ -900,5 +941,15 @@ if is_mlp_enabled:
                 ).to_csv(fname, index=False)
     fname = "subs/test/mlp.csv"
     pd.DataFrame(test_mlp,
+                columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
+                ).assign(ID=test_ids).to_csv(fname, index=False)
+    
+if use_independent_mlp:
+    fname = "subs/oof/mlp_ind.csv"
+    pd.DataFrame(oof_mlp_ind,
+                columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
+                ).to_csv(fname, index=False)
+    fname = "subs/test/mlp_ind.csv"
+    pd.DataFrame(test_mlp_ind,
                 columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
                 ).assign(ID=test_ids).to_csv(fname, index=False)
