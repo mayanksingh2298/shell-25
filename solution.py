@@ -10,7 +10,7 @@ import pickle
 from sklearn.ensemble import RandomForestRegressor, ExtraTreesRegressor
 from sklearn.svm import SVR
 from xgboost import XGBRegressor
-from lightgbm import LGBMRegressor
+from lightgbm import LGBMRegressor, log_evaluation
 from catboost import CatBoostRegressor
 from tqdm import tqdm
 from scipy.optimize import minimize
@@ -23,7 +23,7 @@ torch.set_num_threads(1)
 is_gpu            = False     # True → GPU trees & CatBoost
 use_lgbm          = False      # include LightGBM?
 use_cat           = True      # include CatBoost?
-is_mlp_enabled    = True      # include MLP branch?
+is_mlp_enabled    = False      # include MLP branch?
 use_weights_in_loss = False    # True → weighted MSE (1/|y| weights), False → standard MSE
 remove_anomalies  = False
 add_physics_feats = True      # weighted-mean/var + spread features
@@ -32,13 +32,13 @@ drop_frac_cols    = False     # drop fraction columns from dataframe
 # ───────── FLAGS ─────────
 use_syn_to_train  = False
 predict_syn       = False
-use_xgb           = True      # include XGBoost?
-use_rf            = True      # include Random Forest?
-use_et            = True      # include Extra Trees?
-use_svr           = True      # include SVR?
+use_xgb           = False      # include XGBoost?
+use_rf            = False      # include Random Forest?
+use_et            = False      # include Extra Trees?
+use_svr           = False      # include SVR?
 N_SPLITS, SEED    = 5, 42
 ridge_alpha       = 0.01 if use_xgb and use_rf and use_et and use_svr else 1.0
-is_clamp          = -1 if use_xgb and use_rf and use_et and use_svr else 0.1
+is_clamp          = -1 if use_xgb and use_rf and use_et and use_svr else -1
 print(f"ridge_alpha: {ridge_alpha}")
 print(f"is_clamp: {is_clamp}")
 
@@ -48,6 +48,29 @@ train_df = pd.read_csv("train.csv")
 test_df  = pd.read_csv("test.csv")
 
 
+
+class MAPEMetric:
+    # def get_profit(self, y_true, y_pred):
+    #     return mean_absolute_percentage_error(y_true, y_pred)
+    
+    def is_max_optimal(self):
+        return False 
+
+    def evaluate(self, approxes, target, weight):            
+        assert len(approxes) == 1
+        assert len(target) == len(approxes[0])
+        # epsilon = 2.220446049250313e-16
+        # y_true_abs = np.abs(target)
+        # approx = approxes[0]
+        # score = np.mean(np.abs(approx - target) / (np.maximum(y_true_abs, epsilon)))
+        score = mean_absolute_percentage_error(target,approxes[0] )
+        return score, 1
+
+    def get_final_error(self, error, weight):
+        return error
+    
+def lgbm_mape(preds, labels):
+    return "mape", mean_absolute_percentage_error(preds,labels), False
 
 # detach test features from ID immediately
 test_ids   = test_df.pop("ID").values
@@ -76,11 +99,12 @@ def add_redlich_kister_features(df):
                 
                 # Redlich-Kister excess terms
                 excess_0 = xi * xj * (pi - pj)  # A₀ term
-                # excess_1 = xi * xj * (xi - xj) * (pi - pj)  # A₁ term  
+                # excess_0 = pi*pj)  # A₀ term
+                excess_1 = xi * pi - xj*pj # A₁ term  
                 # excess_2 = xi * xj * (xi - xj)**2 * (pi - pj)  # A₂ term
                 
-                # rk_features.extend([excess_0, excess_1, excess_2])
-                rk_features.extend([excess_0])
+                rk_features.extend([excess_0, excess_1])
+                # rk_features.extend([excess_0])
 
     
     return np.column_stack(rk_features)
@@ -127,7 +151,7 @@ def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
     #               for p in range(1,11) for t in range(3)]
     rk_columns = [f"rk_pair{i}_{j}_prop{p}_term{t}" 
                   for i in range(5) for j in range(i+1,5) 
-                  for p in range(1,11) for t in range(1)]
+                  for p in range(1,11) for t in range(rk_features.shape[1]//100)]
     
     # REPLACE original component properties with fraction-weighted scores
     # Instead of keeping individual component properties, use weighted versions
@@ -174,11 +198,11 @@ def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
     # Higher entropy indicates more diverse blends
     
     # Extract fraction columns and ensure no zeros (use epsilon to avoid log(0))
-    # fractions = df[frac_cols].values
-    # fractions_safe = np.maximum(fractions, epsilon)
+    fractions = df[frac_cols].values
+    fractions_safe = np.maximum(fractions, epsilon)
     
-    # # Calculate entropy for each row: -Σx ln(x)
-    # entropy = -np.sum(fractions_safe * np.log(fractions_safe), axis=1)
+    # Calculate entropy for each row: -Σx ln(x)
+    entropy = -np.sum(fractions_safe * np.log(fractions_safe), axis=1)
     
     # # Add entropy feature to dataframe
     # df["blend_entropy"] = entropy
@@ -190,7 +214,7 @@ def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
     # These features capture the extremes and spread of component fractions
     # df['max_frac'] = df[frac_cols].max(axis=1)
     # df['min_frac'] = df[frac_cols].min(axis=1)
-    # df['range_frac'] = df['max_frac'] - df['min_frac']
+    # df['range_frac'] = df[frac_cols].max(axis=1) - df[frac_cols].min(axis=1)
  
     # Add product terms for component fractions (fi * fj)
     # These capture interaction effects between component fractions
@@ -226,7 +250,10 @@ blend_cols   = [c for c in train_df.columns if c.startswith("BlendProperty")]
 extra_cols   = [c for c in train_df.columns
                 if c.startswith(("wmean_", "wvar_", "wssquares_", "wlse_", "wrms_", "whmean_", "spread_", "rk_", "clr_", "max_", "min_", "range_", "blend_entropy", "high_comp", "max_frac", "min_frac", "range_frac", "frac_prod_", "frac_sq_"))]
 all_cols     = list(feature_cols) + (extra_cols if add_physics_feats else [])
-
+try:
+    firsindex_of_rk_cols = all_cols.index("rk_pair0_1_prop1_term0")
+except Exception as e:
+    firsindex_of_rk_cols = -1
 
 
 # --- SYNTHETIC BLENDS PREDICTION ---
@@ -300,27 +327,50 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
 
     for t in tqdm(range(n_tgt), total=n_tgt, desc="Targets", leave=False):
 
+        # if t in [0,1,3,4]:
+        #     X_tr = X_tr[:,:firsindex_of_rk_cols]
+        #     X_val = X_val[:,:firsindex_of_rk_cols]
+            # import pdb; pdb.set_trace()
+        # if t not in [9]:
+        #     continue
+
+        
+        monotone_constraints = "(0,0,0,1,0)"
+        # if t in [22]:
+        #     monotone_constraints = "(0,-1,0,0,0)"
+        if t in [8,2 ]:
+            monotone_constraints = "(0,0,0,0,1)"
+
+
         # XGBoost
         if use_xgb:
             # Select custom objective based on use_weights_in_loss flag
             custom_obj = weighted_mse_objective if use_weights_in_loss else mse_objective
             
             xgb = XGBRegressor(
-                n_estimators=1800, learning_rate=0.014881912802950682, max_depth=5,
-                subsample=0.6115574105380578, colsample_bytree=0.6897830657781135,
-                min_child_weight=9, reg_alpha=0.002812276197308406, reg_lambda=0.39354102377910793, 
-                early_stopping_rounds=200,
+                n_estimators=50000, learning_rate=0.014881912802950682, max_depth=3,
+                # subsample=0.6115574105380578, colsample_bytree=0.6897830657781135,
+                # min_child_weight=9, reg_alpha=0.002812276197308406, reg_lambda=0.39354102377910793, 
+                early_stopping_rounds=5000,
                 device=("cuda" if is_gpu else "cpu"),
                 objective=custom_obj,  # Use custom objective for weighted MSE or standard MSE
-                eval_metric="rmse",  # Use RMSE as evaluation metric for MSE-based objectives
-                random_state=SEED, monotone_constraints="(0,0,0,1,0)")
+                eval_metric="mape",  # Use RMSE as evaluation metric for MSE-based objectives
+                random_state=SEED, 
+                monotone_constraints=monotone_constraints,
+                # reg_lambda=1,
+            )
             
             xgb.fit(X_tr, y_tr[:, t],
                     eval_set=[(X_val, y_val[:, t])],
                     verbose=False)
             oof_xgb[val_idx, t] = xgb.predict(X_val)
             test_xgb[:, t]     += xgb.predict(X_test) / N_SPLITS
-            syn_xgb[:, t]     += xgb.predict(syn_X) / N_SPLITS
+            # syn_xgb[:, t]     += xgb.predict(syn_X) / N_SPLITS
+
+            print("CALCULATING MAPE AGAIN XGB")
+            print(mean_absolute_percentage_error(y_val[:, t], oof_xgb[val_idx, t]))
+
+            # import pdb;pdb.set_trace()
 
 
 
@@ -334,19 +384,31 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
                 sample_weights = None
                 
             lgb = LGBMRegressor(
-                n_estimators=2000, learning_rate=0.03, num_leaves=128,
-                feature_pre_filter=False, min_data_in_leaf=1, subsample=0.8,
-                colsample_bytree=0.8, random_state=SEED,
+                # n_estimators=1000, 
+                learning_rate=0.03, 
+                max_depth=-1,
+                # num_leaves=128,
+                # feature_pre_filter=False, min_data_in_leaf=1, subsample=0.8,
+                # colsample_bytree=0.8, 
+                random_state=SEED,
                 device=("gpu" if is_gpu else "cpu"),
                 objective="regression",  # Use standard MSE objective
-                metric="rmse")           # Use RMSE metric
+                metric = "mape",
+                verbose=0)           # Use RMSE metric
             lgb.fit(X_tr, y_tr[:, t],
                     eval_set=[(X_val, y_val[:, t])],
-                    eval_metric="rmse",
-                    sample_weight=sample_weights,)
+                    # eval_metric="mape",
+                    eval_metric=lgbm_mape,
+                    sample_weight=sample_weights,
+                    callbacks=[log_evaluation(period=10)])
             oof_lgb[val_idx, t] = lgb.predict(X_val)
             test_lgb[:, t]     += lgb.predict(X_test) / N_SPLITS
-            syn_lgb[:, t]     += lgb.predict(syn_X) / N_SPLITS
+            # syn_lgb[:, t]     += lgb.predict(syn_X) / N_SPLITS
+
+            print("CALCULATING MAPE AGAIN LGBM")
+            print(mean_absolute_percentage_error(y_val[:, t], oof_lgb[val_idx, t]))
+
+            # import pdb;pdb.set_trace()
 
         # CatBoost
         if use_cat:
@@ -368,21 +430,30 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
             # else:
             #     raise Exception()
 
+            # Create log filename with fold and target information
+            log_filename = f"logs/catboost_logs_fold{fold}_target{t}.log"
             cat = CatBoostRegressor(
-                    iterations=2000, learning_rate=0.03169715332510228, depth=4,
-                    l2_leaf_reg=1.3737612982972793, early_stopping_rounds=150,
+                    iterations=10000, learning_rate=0.03169715332510228, depth=4,
+                    l2_leaf_reg=1.3737612982972793, early_stopping_rounds=20000,
                     loss_function="RMSE",  # Use standard MSE objective
-                    eval_metric="MAPE",    # Use RMSE metric
+                    eval_metric=MAPEMetric(),    # Use RMSE metric
                     random_seed=SEED, task_type=("GPU" if is_gpu else "CPU"),
-                    od_type="Iter", verbose=False, monotone_constraints="(0,0,0,1,0)"
+                    od_type="Iter", verbose=True, 
+                    monotone_constraints=monotone_constraints,
                 )
             
             cat.fit(X_tr, y_tr[:, t], 
                     eval_set=(X_val, y_val[:, t]),
-                    sample_weight=sample_weights)
+                    sample_weight=sample_weights, use_best_model=True,
+                    # log_cout=open(log_filename,'w')       # Redirect console output to file
+                    )
+            
             oof_cat[val_idx, t] = cat.predict(X_val)
+            print("CALCULATING MAPE AGAIN CAT")
+            print(mean_absolute_percentage_error(y_val[:, t], oof_cat[val_idx, t]))
+            # import pdb; pdb.set_trace()
             test_cat[:, t]     += cat.predict(X_test) / N_SPLITS
-            syn_cat[:, t]     += cat.predict(syn_X) / N_SPLITS
+            # syn_cat[:, t]     += cat.predict(syn_X) / N_SPLITS
         # Random Forest
         if use_rf:
             # Calculate sample weights for weighted MSE
@@ -393,12 +464,17 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
                 sample_weights = None
                 
             rf = RandomForestRegressor(
-                n_estimators=700, max_depth=5, min_samples_split=14,
-                min_samples_leaf=9, max_features="log2", random_state=SEED, n_jobs=-1)
+                n_estimators=1000, 
+                max_depth=4, 
+                min_samples_split=14,
+                min_samples_leaf=9,
+                  max_features="log2", random_state=SEED, n_jobs=-1, verbose=False,oob_score=lgbm_mape)
             rf.fit(X_tr, y_tr[:, t], sample_weight=sample_weights)
             oof_rf[val_idx, t] = rf.predict(X_val)
             test_rf[:, t]     += rf.predict(X_test) / N_SPLITS
-            syn_rf[:, t]     += rf.predict(syn_X) / N_SPLITS
+            # syn_rf[:, t]     += rf.predict(syn_X) / N_SPLITS
+            # print("CALCULATING MAPE AGAIN")
+            # print(mean_absolute_percentage_error(y_val[:, t], oof_rf[val_idx, t]))
         # Extra Trees
         if use_et:
             # Calculate sample weights for weighted MSE
@@ -414,7 +490,7 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
             et.fit(X_tr, y_tr[:, t], sample_weight=sample_weights)
             oof_et[val_idx, t] = et.predict(X_val)
             test_et[:, t]     += et.predict(X_test) / N_SPLITS
-            syn_et[:, t]     += et.predict(syn_X) / N_SPLITS
+            # syn_et[:, t]     += et.predict(syn_X) / N_SPLITS
         # SVR
         if use_svr:
             # For SVR, we need to scale the features first
@@ -434,12 +510,13 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
             svr.fit(X_tr_scaled, y_tr[:, t], sample_weight=sample_weights)
             oof_svr[val_idx, t] = svr.predict(X_val_scaled)
             test_svr[:, t]     += svr.predict(X_test_scaled) / N_SPLITS
-            syn_svr[:, t]     += svr.predict(syn_X) / N_SPLITS
+            # syn_svr[:, t]     += svr.predict(syn_X) / N_SPLITS
 
     # single MLP per fold with custom loss (weighted MSE or standard MSE)
     if is_mlp_enabled:
         # Train custom MLP with appropriate loss function
-        model, scaler = train_custom_mlp(X_tr, y_tr, X_val, y_val, use_weights_in_loss=use_weights_in_loss, device='cpu')
+        model = train_custom_mlp(X_tr, y_tr, X_val, y_val, use_weights_in_loss=use_weights_in_loss, device='cpu')
+
         
         # Make predictions
         model.eval()
@@ -453,9 +530,10 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
             X_test_scaled = scaler.transform(X_test)
             X_test_tensor = torch.FloatTensor(X_test_scaled)
             test_mlp[:, :] += model(X_test_tensor).numpy() / N_SPLITS
-            syn_mlp[:, :] += model(torch.FloatTensor(scaler.transform(syn_X))).numpy() / N_SPLITS
+            # syn_mlp[:, :] += model(torch.FloatTensor(scaler.transform(syn_X))).numpy() / N_SPLITS
         print()
         print(f"Fold {fold} MLP MAPE: {mean_absolute_percentage_error(y_val, oof_mlp[val_idx, :]):.4f}")
+        import pdb; pdb.set_trace()
     
     if use_xgb:
         print(f"Fold {fold} XGB MAPE: {mean_absolute_percentage_error(y_val, oof_xgb[val_idx, :]):.4f}")

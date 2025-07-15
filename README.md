@@ -57,24 +57,31 @@ using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0
 ***** [use ridge, clamp = 1, 0.1 (when only mlp and cat)]
 using only CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 (with fraction spread features) -> 91.2
 
-***** setting clamp to -1 (will do later) ****
+***** setting clamp to -1 (will set final clamp later) ****
 using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 -> 87.30
 
 
-TODOS:
-Check training code is correct (check training loop and check validation happening during training or not)
+Best yet: XGB + RF + ET + SVR + CAT + MLP -> 85.40 -> 0.083 clamp -> 93.41
 
-ft model
+Expts running:
+poker: all
+a100: all - lgbm
+
+TODOS:
+check mlp v/s cat preds v/s ensemble preds (to see why clamping is helping so much)
+
+Manually try the best ensemble out of all preds
+
+Try proper Tab Transormer
+
+stage 1 0 predictor!!?!!
 
 feature engineering and hyperparametes for SPECIC TECHs INDIVIDUALLY
-
-Manual analysis of data for patterns
-
-Instead of solving regressin; what other smaller problem can i solve?
-
 
 [FINAL LATER]
 4. Think about clamping to 0? [think about clamping only when underconfident!]
     clamping (< 0.1) adds 3 points in final score. think about clamping only when underconfident!
 
 5. stacking 5 different catboosters (different seeds)
+
+0.4345, 84.46
