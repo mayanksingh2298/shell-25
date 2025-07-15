@@ -26,7 +26,7 @@ use_cat           = True      # include CatBoost?
 is_mlp_enabled    = True      # include MLP branch?
 use_weights_in_loss = False    # False → weighted MSE (1/|y| weights), False → standard MSE
 remove_anomalies  = False
-add_physics_feats = False      # weighted-mean/var + spread features
+add_physics_feats = True      # weighted-mean/var + spread features
 drop_frac_cols    = False     # drop fraction columns from dataframe
 
 # ───────── FLAGS ─────────
@@ -573,6 +573,7 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
             # import pdb; pdb.set_trace()
             test_cat[:, t]     += cat.predict(X_test) / N_SPLITS
             # syn_cat[:, t]     += cat.predict(syn_X) / N_SPLITS
+            # import pdb;pdb.set_trace()
         # Random Forest
         if use_rf:
             # Calculate sample weights for weighted MSE
@@ -837,3 +838,67 @@ if predict_syn:
         syn_df[col] = syn_preds[:, i]
     syn_df.to_csv(SYNTHETIC_PATH, index=False)
     print(f"Synthetic blend predictions written to {SYNTHETIC_PATH}") 
+
+if use_xgb:
+    fname = "subs/oof/xgb.csv"
+    pd.DataFrame(oof_xgb,
+                columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
+                ).to_csv(fname, index=False)
+    fname = "subs/test/xgb.csv"
+    pd.DataFrame(test_xgb,
+                columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
+                ).assign(ID=test_ids).to_csv(fname, index=False)
+if use_lgbm:
+    fname = "subs/oof/lgb.csv"
+    pd.DataFrame(oof_lgb,
+                columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
+                ).to_csv(fname, index=False)
+    fname = "subs/test/lgb.csv"
+    pd.DataFrame(test_lgb,
+                columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
+                ).assign(ID=test_ids).to_csv(fname, index=False)
+if use_cat:
+    fname = "subs/oof/cat.csv"
+    pd.DataFrame(oof_cat,
+                columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
+                ).to_csv(fname, index=False)
+    fname = "subs/test/cat.csv"
+    pd.DataFrame(test_xgb,
+                columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
+                ).assign(ID=test_ids).to_csv(fname, index=False)
+if use_rf:
+    fname = "subs/oof/rf.csv"
+    pd.DataFrame(oof_rf,
+                columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
+                ).to_csv(fname, index=False)
+    fname = "subs/test/rf.csv"
+    pd.DataFrame(test_xgb,
+                columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
+                ).assign(ID=test_ids).to_csv(fname, index=False)
+if use_et:
+    fname = "subs/oof/et.csv"
+    pd.DataFrame(oof_et,
+                columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
+                ).to_csv(fname, index=False)
+    fname = "subs/test/et.csv"
+    pd.DataFrame(test_xgb,
+                columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
+                ).assign(ID=test_ids).to_csv(fname, index=False)
+if use_svr:
+    fname = "subs/oof/svr.csv"
+    pd.DataFrame(oof_svr,
+                columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
+                ).to_csv(fname, index=False)
+    fname = "subs/test/svr.csv"
+    pd.DataFrame(test_svr,
+                columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
+                ).assign(ID=test_ids).to_csv(fname, index=False)
+if is_mlp_enabled:
+    fname = "subs/oof/mlp.csv"
+    pd.DataFrame(oof_mlp,
+                columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
+                ).to_csv(fname, index=False)
+    fname = "subs/test/mlp.csv"
+    pd.DataFrame(test_mlp,
+                columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
+                ).assign(ID=test_ids).to_csv(fname, index=False)
