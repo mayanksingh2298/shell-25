@@ -61,24 +61,39 @@ using only CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 (with fraction s
 using XGB + RF + ET + SVR + CAT(monotone (0,0,0,1,0)) + MLP + Redlich-Kister  A0 -> 87.30
 
 
-Best yet: XGB + RF + ET + SVR + CAT + MLP -> 85.40 -> 0.083 clamp -> 93.41
-Best yet: XGB + RF + ET + SVR + CAT + MLP -> 85.40 [20 fold]-> 0.088 clamp -> 93.49
+------ 93+ club -----
+XGB + RF + ET + SVR + CAT + MLP -> 85.40 -> 0.083 clamp -> 93.41
+XGB + RF + ET + SVR + CAT + MLP -> 85.40 [20 fold]-> 0.088 clamp -> 93.49
 
-Expts running:
-poker: all
-a100: all - lgbm
+XGB + RF + ET + SVR + CAT + MLP + ind MLP -> 88.33 -> 0.065 clamp -> 94.24
+
+XGB + RF + ET + SVR + CAT + MLP + ind MLP [20 fold]-> 90.16 -> 0.05 clamp -> 94.52
+
+XGB + RF + ET + SVR + CAT + MLP + ind MLP (with mlp bugfix) -> 88.184 -> 0.065 clamp -> 94.28
 
 TODOS:
-- Try MLP for each target individually
+- try HyperTab
+
+- try TabPFN
+
+- try simple cnn
+
+- try nn layer and then cnn
+https://medium.com/spikelab/convolutional-neural-networks-on-tabular-datasets-part-1-4abdd67795b6 
+
+- 2 stage NN: feed predictions from stage 1 nn + raw features into another nn
+
+- ft engineering for each target better
+    - check logs to see which one is worse
+    - targets hard: 6, 7, 8, 2, 4 (0 indexing)
+    - difficult_targets.md
+    - grid search for ind mlp hyps
 
 - check mlp v/s cat preds v/s ensemble preds (to see why clamping is helping so much)
 
 - Manually try the best ensemble out of all preds
 
 - stage 1 0 predictor!!?!! (via MLP)
-
-- ft engineering for each target better
-    - check logs to see which one is worse
 
 - feature engineering and hyperparametes for SPECIC TECHs INDIVIDUALLY
 

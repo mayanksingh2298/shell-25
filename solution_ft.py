@@ -12,18 +12,49 @@ import torch.optim as optim
 from torch.utils.data import DataLoader, TensorDataset
 import warnings
 warnings.filterwarnings('ignore')
-from tabm import TabM
-
+# from tabm import TabM
+from tab_transformer_pytorch import FTTransformer
 # Try to import rtdl for FT Transformer
-try:
-    import rtdl
-    HAS_RTDL = True
-    print("✅ RTDL library found - using official FT Transformer")
-except ImportError:
-    HAS_RTDL = False
-    print("⚠️  RTDL library not found - using custom FT Transformer implementation")
-
+# try:
+#     import rtdl
+#     HAS_RTDL = True
+#     print("✅ RTDL library found - using official FT Transformer")
+# except ImportError:
+#     HAS_RTDL = False
+#     print("⚠️  RTDL library not found - using custom FT Transformer implementation")
+from pytorch_tabnet.tab_model import TabNetClassifier, TabNetRegressor
+from pytorch_tabnet.metrics import Metric
 from utils import optimize_predictions_for_mape
+
+
+class MAPEMetric(Metric):
+    """
+    MAPE.
+    """
+
+    def __init__(self):
+        self._name = "mape"
+        self._maximize = False
+
+    def __call__(self, y_true, y_score):
+        """
+        Compute AUC of predictions.
+
+        Parameters
+        ----------
+        y_true : np.ndarray
+            Target matrix or vector
+        y_score : np.ndarray
+            Score matrix or vector
+
+        Returns
+        -------
+        float
+            AUC of predictions vs targets.
+        """
+        # print(y_true)
+        # print(y_score)
+        return mean_absolute_percentage_error(y_true, y_score)
 
 # ═══════════════════════════════════════════════════════════════════════════
 # CONFIGURATION
@@ -37,7 +68,7 @@ DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 print(f"Using device: {DEVICE}")
 
 # Training parameters
-BATCH_SIZE = 64
+BATCH_SIZE = 32
 LEARNING_RATE = 1e-4
 MAX_EPOCHS = 1000
 PATIENCE = 1000
@@ -132,113 +163,56 @@ class TransformerBlock(nn.Module):
         
         return x
 
-class CustomFTTransformer(nn.Module):
-    def __init__(self, n_features, n_targets, d_token=192, n_blocks=3, n_heads=8, 
-                 attention_dropout=0.2, ffn_dropout=0.1, residual_dropout=0.0):
-        super().__init__()
-        
-        self.n_features = n_features
-        self.n_targets = n_targets
-        self.d_token = d_token
-        
-        # Feature tokenizer - convert each feature to a token
-        self.feature_tokenizer = nn.Linear(1, d_token)
-        
-        # Add CLS token for prediction
-        self.cls_token = nn.Parameter(torch.randn(1, 1, d_token))
-        
-        # Positional embeddings
-        self.pos_embedding = nn.Parameter(torch.randn(1, n_features + 1, d_token))
-        
-        # Transformer blocks
-        d_ff = d_token * 4
-        self.blocks = nn.ModuleList([
-            TransformerBlock(d_token, n_heads, d_ff, attention_dropout, ffn_dropout, residual_dropout)
-            for _ in range(n_blocks)
-        ])
-        
-        # Output head
-        self.head = nn.Sequential(
-            nn.LayerNorm(d_token),
-            nn.Linear(d_token, d_token // 2),
-            nn.ReLU(),
-            nn.Dropout(ffn_dropout),
-            nn.Linear(d_token // 2, n_targets)
-        )
-        
-        self._init_weights()
-    
-    def _init_weights(self):
-        for module in self.modules():
-            if isinstance(module, nn.Linear):
-                nn.init.xavier_uniform_(module.weight)
-                if module.bias is not None:
-                    nn.init.zeros_(module.bias)
-    
-    def forward(self, x):
-        batch_size = x.shape[0]
-        
-        # Tokenize features: [batch_size, n_features] -> [batch_size, n_features, d_token]
-        x = x.unsqueeze(-1)  # [batch_size, n_features, 1]
-        tokens = self.feature_tokenizer(x)  # [batch_size, n_features, d_token]
-        
-        # Add CLS token
-        cls_tokens = self.cls_token.expand(batch_size, -1, -1)
-        tokens = torch.cat([cls_tokens, tokens], dim=1)  # [batch_size, n_features+1, d_token]
-        
-        # Add positional embeddings
-        tokens = tokens + self.pos_embedding
-        
-        # Apply transformer blocks
-        for block in self.blocks:
-            tokens = block(tokens)
-        
-        # Use CLS token for prediction
-        cls_output = tokens[:, 0]  # [batch_size, d_token]
-        output = self.head(cls_output)  # [batch_size, n_targets]
-        
-        return output
-
-# ═══════════════════════════════════════════════════════════════════════════
-# RTDL FT TRANSFORMER WRAPPER
-# ═══════════════════════════════════════════════════════════════════════════
-
 def create_ft_transformer(n_features, n_targets):
     """Create FT Transformer model using rtdl if available, otherwise custom implementation"""
+    # model = TabNetRegressor(optimizer_fn=torch.optim.Adam,
+    # optimizer_params=dict(lr=1e-3))
+    # return model
     
-    
-    print("using tabm")
-    model = TabM.make(
-        n_num_features=n_features,
-        d_out=n_targets,
-        d_block=D_TOKEN,
-        dropout=ATTENTION_DROPOUT
+    model = FTTransformer(
+        # categories = (10, 5, 6, 5, 8),      # tuple containing the number of unique values within each category
+        categories = (),
+        num_continuous = 55,                # number of continuous values
+        dim = 16,                           # dimension, paper set at 32
+        dim_out = 1,                        # binary prediction, but could be anything
+        depth = 4,                          # depth, paper recommended 6
+        heads = 2,                          # heads, paper recommends 8
+        attn_dropout = 0.5,                 # post-attention dropout
+        ff_dropout = 0.5,                    # feed forward dropout
     )
     
+    # print("using tabm")
+    # model = TabM.make(
+    #     n_num_features=n_features,
+    #     d_out=n_targets,
+    #     d_block=D_TOKEN,
+    #     dropout=ATTENTION_DROPOUT
+    # )
     
-    if HAS_RTDL:
-        # Use official rtdl implementation
-        model = rtdl.FTTransformer.make_default(
-            n_num_features=n_features,
-            cat_cardinalities=None,  # No categorical features
-            d_token=D_TOKEN,
-            n_blocks=N_BLOCKS,
-            attention_dropout=ATTENTION_DROPOUT,
-            ffn_dropout=FFN_DROPOUT,
-            residual_dropout=RESIDUAL_DROPOUT,
-            d_out=n_targets,
-        )
-    else:
-        # Use custom implementation
-        model = CustomFTTransformer(
-            n_features=n_features,
-            n_targets=n_targets,
-            d_token=D_TOKEN,
-            n_blocks=N_BLOCKS,
-            attention_dropout=ATTENTION_DROPOUT,
-            ffn_dropout=FFN_DROPOUT,
-            residual_dropout=RESIDUAL_DROPOUT
-        )
+    
+    # if HAS_RTDL:
+    #     # Use official rtdl implementation
+    #     model = rtdl.FTTransformer.make_default(
+    #         n_num_features=n_features,
+    #         cat_cardinalities=None,  # No categorical features
+    #         d_token=D_TOKEN,
+    #         n_blocks=N_BLOCKS,
+    #         attention_dropout=ATTENTION_DROPOUT,
+    #         ffn_dropout=FFN_DROPOUT,
+    #         residual_dropout=RESIDUAL_DROPOUT,
+    #         d_out=n_targets,
+    #     )
+    # else:
+    #     # Use custom implementation
+    #     model = CustomFTTransformer(
+    #         n_features=n_features,
+    #         n_targets=n_targets,
+    #         d_token=D_TOKEN,
+    #         n_blocks=N_BLOCKS,
+    #         attention_dropout=ATTENTION_DROPOUT,
+    #         ffn_dropout=FFN_DROPOUT,
+    #         residual_dropout=RESIDUAL_DROPOUT
+    #     )
     
     return model.to(DEVICE)
 
@@ -290,9 +264,9 @@ def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
     wlse = np.log(np.sum(F * np.exp(P), axis=1) + epsilon)
     wrms = np.sqrt(wssquares)
 
-    df[[f"wmean_prop{i+1}" for i in range(10)]] = wmean
-    df[[f"wssquares_prop{i+1}" for i in range(10)]] = wssquares
-    df[[f"wvar_prop{i+1}" for i in range(10)]] = wvar
+    # df[[f"wmean_prop{i+1}" for i in range(10)]] = wmean
+    # df[[f"wssquares_prop{i+1}" for i in range(10)]] = wssquares
+    # df[[f"wvar_prop{i+1}" for i in range(10)]] = wvar
 
     # Replace original component properties with fraction-weighted scores
     for c in range(1, 6):
@@ -306,8 +280,8 @@ def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
     geom_mean = np.exp(np.mean(np.log(fractions_safe), axis=1, keepdims=True))
     clr_values = np.log(fractions_safe / geom_mean)
     
-    for i, col in enumerate(frac_cols):
-        df[f"clr_{col}"] = clr_values[:, i]
+    # for i, col in enumerate(frac_cols):
+    #     df[f"clr_{col}"] = clr_values[:, i]
 
     # Add Redlich-Kister features
     rk_features = add_redlich_kister_features(df)
@@ -316,7 +290,7 @@ def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
                   for p in range(1,11) for t in range(rk_features.shape[1]//100)]
     
     rk_df = pd.DataFrame(rk_features, columns=rk_columns, index=df.index)
-    df = pd.concat([df, rk_df], axis=1)
+    # df = pd.concat([df, rk_df], axis=1)
 
     return df
 
@@ -333,11 +307,20 @@ def rmse_loss(y_pred, y_true):
     """RMSE loss function for PyTorch"""
     return torch.sqrt(torch.mean((y_pred - y_true) ** 2))
 
+def weighted_mse_loss(y_pred, y_true):
+    """Weighted RMSE loss function for PyTorch"""
+    weights = 1.0 / (torch.abs(y_true) + 1e-8)
+    return torch.mean(weights * (y_pred - y_true) ** 2)
+
 def train_ft_transformer(model, train_loader, val_loader, epochs=MAX_EPOCHS, patience=PATIENCE):
     """Train FT Transformer with early stopping"""
+    # model.fit(
+    #     X_train, Y_train,
+    #     eval_set=[(X_valid, y_valid)]
+    # )
     
-    optimizer = optim.AdamW(model.parameters(), lr=LEARNING_RATE, weight_decay=1e-15)
-    scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.8, patience=10)
+    optimizer = optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-3)
+    # scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.8, patience=10)
     
     best_val_loss = float('inf')
     patience_counter = 0
@@ -351,12 +334,18 @@ def train_ft_transformer(model, train_loader, val_loader, epochs=MAX_EPOCHS, pat
         model.train()
         train_loss = 0.0
         n_batches = 0
+
+        tmp_y = []
+        tmp_preds = []
         
         for batch_x, batch_y in train_loader:
             batch_x, batch_y = batch_x.to(DEVICE), batch_y.to(DEVICE)
             
             optimizer.zero_grad()
-            outputs = model(batch_x)
+            outputs = model(np.array([]), batch_x)
+            tmp_y.append(batch_y)
+            tmp_preds.append(outputs)
+            # loss = weighted_mse_loss(outputs, batch_y)
             loss = rmse_loss(outputs, batch_y)
             # loss = mape_loss(outputs, batch_y)
             loss.backward()
@@ -370,37 +359,49 @@ def train_ft_transformer(model, train_loader, val_loader, epochs=MAX_EPOCHS, pat
             n_batches += 1
         
         avg_train_loss = train_loss / n_batches
+        tmp_y = torch.cat(tmp_y, dim=0)
+        tmp_preds = torch.cat(tmp_preds, dim=0)
+        train_mape = mean_absolute_percentage_error(tmp_y.to("cpu"), tmp_preds.detach().to("cpu"))
         
         # Validation
         model.eval()
         val_loss = 0.0
         n_val_batches = 0
+        val_preds = []
+        y_vals = []
         
         with torch.no_grad():
             for batch_x, batch_y in val_loader:
                 batch_x, batch_y = batch_x.to(DEVICE), batch_y.to(DEVICE)
-                outputs = model(batch_x)
-                loss = mape_loss(outputs, batch_y)
-                val_loss += loss.item()
+                outputs = model(np.array([]), batch_x)
+                val_preds.append(outputs)
+                y_vals.append(batch_y)
+                # loss = mape_loss(outputs, batch_y)
+                # val_loss += loss.item()
                 n_val_batches += 1
-        
-        avg_val_loss = val_loss / n_val_batches
+        val_pred = torch.cat(val_preds, dim=0)
+        y_vals = torch.cat(y_vals, dim=0)
+        val_loss = mean_absolute_percentage_error(y_vals.to("cpu"), val_pred.to("cpu"))
+        print(f"Epoch: {epoch}, train_loss: {avg_train_loss}, train_mape: {train_mape}, val_mape: {val_loss}")
+        # if epoch%100==0:
+        #     import pdb;pdb.set_trace()
+        # avg_val_loss = val_loss / n_val_batches
         
         train_losses.append(avg_train_loss)
-        val_losses.append(avg_val_loss)
+        # val_losses.append(avg_val_loss)
         
-        scheduler.step(avg_val_loss)
+        # scheduler.step(avg_val_loss)
         
         # Early stopping
-        if avg_val_loss < best_val_loss:
-            best_val_loss = avg_val_loss
-            patience_counter = 0
-            best_model_state = model.state_dict().copy()
-        else:
-            patience_counter += 1
+        # if avg_val_loss < best_val_loss:
+        #     best_val_loss = avg_val_loss
+        #     patience_counter = 0
+        #     best_model_state = model.state_dict().copy()
+        # else:
+        #     patience_counter += 1
         
-        if epoch % 5 == 0:
-            print(f"  Epoch {epoch:4d}: Train RMSE Loss = {avg_train_loss:.6f}, Val MAPE Loss = {avg_val_loss:.6f}")
+        # if epoch % 5 == 0:
+        #     print(f"  Epoch {epoch:4d}: Train RMSE Loss = {avg_train_loss:.6f}, Val MAPE Loss = {avg_val_loss:.6f}")
         
         if patience_counter >= patience:
             print(f"  Early stopping at epoch {epoch}")
@@ -483,12 +484,19 @@ for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X), desc="Cross-Valida
     # Split data
     X_train_fold, X_val_fold = X[train_idx], X[val_idx]
     y_train_fold, y_val_fold = y[train_idx], y[val_idx]
+
+    y_train_fold = y_train_fold[:,0].reshape(-1, 1)
+    y_val_fold = y_val_fold[:,0].reshape(-1, 1)
     
     # Scale features
-    scaler = StandardScaler()
-    X_train_scaled = scaler.fit_transform(X_train_fold)
-    X_val_scaled = scaler.transform(X_val_fold)
-    X_test_scaled = scaler.transform(X_test)
+    # scaler = StandardScaler()
+    # X_train_scaled = scaler.fit_transform(X_train_fold)
+    # X_val_scaled = scaler.transform(X_val_fold)
+    # X_test_scaled = scaler.transform(X_test)
+    X_train_scaled = X_train_fold
+    X_val_scaled = X_val_fold
+    X_test_scaled = X_test
+    
     
     # Create data loaders
     train_dataset = TensorDataset(torch.FloatTensor(X_train_scaled), torch.FloatTensor(y_train_fold))
@@ -499,10 +507,17 @@ for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X), desc="Cross-Valida
     
     # Create and train model
     model = create_ft_transformer(n_features, n_targets)
-    print(f"  Model parameters: {sum(p.numel() for p in model.parameters()):,}")
+    # print(f"  Model parameters: {sum(p.numel() for p in model.parameters()):,}")
     
     # Train model
     model, train_losses, val_losses = train_ft_transformer(model, train_loader, val_loader)
+   
+    # model: TabNetRegressor
+    # model.fit(X_train_scaled, y_train_fold, eval_set=[(X_val_scaled, y_val_fold)], eval_metric=['mae', MAPEMetric], max_epochs=10000, patience=1000,
+    #         #    loss_fn=mape_loss,
+    #           )
+    # preds = model.predict(X_val_scaled)
+    # import pdb;pdb.set_trace()
     
     # Make predictions
     model.eval()
@@ -514,7 +529,7 @@ for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X), desc="Cross-Valida
         val_preds = []
         for batch_x, in val_loader_pred:
             batch_x = batch_x.to(DEVICE)
-            outputs = model(batch_x)
+            outputs = model(np.array([]), batch_x)
             val_preds.append(outputs.cpu().numpy())
         
         val_preds = np.vstack(val_preds)
@@ -527,7 +542,7 @@ for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X), desc="Cross-Valida
         test_preds_fold = []
         for batch_x, in test_loader_pred:
             batch_x = batch_x.to(DEVICE)
-            outputs = model(batch_x)
+            outputs = model(np.array([]), batch_x)
             test_preds_fold.append(outputs.cpu().numpy())
         
         test_preds_fold = np.vstack(test_preds_fold)

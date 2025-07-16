@@ -23,6 +23,9 @@ class WeightedMSELoss(nn.Module):
     def forward(self, y_pred, y_true):
         # Calculate weights as 1/|y_true|
         weights = 1.0 / (torch.abs(y_true) + self.epsilon)
+        # Calculate weights using logarithmic scaling
+        # This gives higher weight to smaller values while avoiding extreme weights
+        # weights = 1.0 / torch.log(torch.abs(y_true) + torch.exp(torch.tensor(1.0)) + self.epsilon)
         # Weighted MSE: w * (y_true - y_pred)^2
         weighted_mse = torch.mean(weights * (y_true - y_pred) ** 2)
         return weighted_mse
@@ -58,7 +61,7 @@ class CustomMLP(nn.Module):
 
 
 
-def train_custom_mlp(X_train, y_train, X_val, y_val, use_weights_in_loss=True, device='cpu', epochs=10000, patience=2000, verbose=False):
+def train_custom_mlp(X_train, y_train, X_val, y_val, use_weights_in_loss=True, device='cpu', epochs=10000, patience=5000, verbose=False):
     # Ensure we're using CPU to avoid segmentation faults
     device = 'cpu'
     
@@ -109,6 +112,10 @@ def train_custom_mlp(X_train, y_train, X_val, y_val, use_weights_in_loss=True, d
         hidden_sizes=[64,],
         dropout=0.1
     )
+    # helpful for difficult t6 even f1t4; 
+    # hidden_sizes=[64,32,],
+    #     dropout=0.2
+    # sometimes [128]
 
     model.to(device)
     
@@ -125,6 +132,7 @@ def train_custom_mlp(X_train, y_train, X_val, y_val, use_weights_in_loss=True, d
         criterion = nn.MSELoss()  # Standard MSE loss
         # criterion = MAPELoss()  # Standard MSE loss
         # criterion = WeightedMSELoss()  # Standard MSE loss
+    # weighted loss helps target 4 (with 64,32)
     
     # Training loop
     best_val_loss = float('inf')
@@ -177,6 +185,8 @@ def train_custom_mlp(X_train, y_train, X_val, y_val, use_weights_in_loss=True, d
             train_mape = mean_absolute_percentage_error(y_train_tensor, model(X_train_tensor.to(device)).to("cpu") )
             
             val_pred = torch.cat(val_preds, dim=0)
+            if val_pred.shape[1] == 1:
+                val_pred = val_pred.squeeze(1)
             val_loss = mean_absolute_percentage_error(y_val_tensor, val_pred.to("cpu"))
             if epoch%50==0 and verbose:
                 print(f"Epoch: {epoch} (Best: {best_epoch}), train_loss: {train_loss}, train_mape: {train_mape}, val_mape: {val_loss}")
@@ -185,7 +195,8 @@ def train_custom_mlp(X_train, y_train, X_val, y_val, use_weights_in_loss=True, d
             # import pdb;pdb.set_trace()
             best_val_loss = val_loss
             patience_counter = 0
-            best_model_state = model.state_dict().copy()
+            # Create a deep copy of the model state to avoid reference issues
+            best_model_state = {k: v.clone() for k, v in model.state_dict().items()}
             best_epoch = epoch
         else:
             patience_counter += 1

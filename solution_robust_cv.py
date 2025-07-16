@@ -22,7 +22,7 @@ torch.set_num_threads(1)
 
 is_gpu            = False     # True → GPU trees & CatBoost
 use_lgbm          = False      # include LightGBM?
-use_cat           = True      # include CatBoost?
+use_cat           = False      # include CatBoost?
 is_mlp_enabled    = False      # include MLP branch?
 use_weights_in_loss = False    # False → weighted MSE (1/|y| weights), False → standard MSE
 remove_anomalies  = False
@@ -174,6 +174,10 @@ def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
     wssquares = (F * P**2).sum(axis=1)
     wvar  = (F * (P - wmean[:, None, :])**2).sum(axis=1)
     
+    # # Add interaction term between Component2_fraction and Component4_fraction
+    # # This captures the specific interaction effect between components 2 and 4
+    # df['frac_prod_frac2_frac4'] = df['Component2_fraction'] * df['Component4_fraction']
+    
     # Harmonic mean (weighted)
     epsilon = 1e-10  # To avoid division by zero
     whmean = 1.0 / ((F / (P + epsilon)).sum(axis=1) + epsilon)
@@ -184,6 +188,7 @@ def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
     # Weighted Root Mean Square
     wrms = np.sqrt(wssquares)
 
+    # doesn't help target 6
     df[[f"wmean_prop{i+1}" for i in range(10)]] = wmean
     df[[f"wssquares_prop{i+1}" for i in range(10)]] = wssquares
     df[[f"wvar_prop{i+1}"  for i in range(10)]] = wvar
@@ -241,6 +246,7 @@ def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
     clr_values = np.log(fractions_safe / geom_mean)
     
     # Add CLR features to dataframe
+    # doesn't help target 6
     for i, col in enumerate(frac_cols):
         df[f"clr_{col}"] = clr_values[:, i]
 
@@ -410,8 +416,8 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
 
         
         monotone_constraints = "(0,0,0,1,0)"
-        # if t in [22]:
-        #     monotone_constraints = "(0,-1,0,0,0)"
+        # if t in [6]:
+        #     monotone_constraints = "(0,0,1,0,0)"
         if t in [8,2,0]:
             monotone_constraints = "(0,0,0,0,1)"
 
@@ -545,6 +551,7 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
 
             # Create log filename with fold and target information
             log_filename = f"logs/catboost_logs_fold{fold}_target{t}.log"
+            # depth 6 seems to help target 6
             cat = CatBoostRegressor(
                     iterations=10000, learning_rate=0.03169715332510228, depth=4,
                     l2_leaf_reg=1.3737612982972793, early_stopping_rounds=20000,
@@ -664,7 +671,7 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
                 test_mlp_ind[:, t] += model(X_test_tensor).squeeze(1).numpy() / N_SPLITS
                 # syn_mlp[:, :] += model(torch.FloatTensor(scaler.transform(syn_X))).numpy() / N_SPLITS
             print()
-            print(f"Fold {fold} ind MLP MAPE: {mean_absolute_percentage_error(y_val[:, t], oof_mlp_ind[val_idx, t]):.4f}")
+            print(f"CALCULATING MAPE AGAIN ind mlp: {mean_absolute_percentage_error(y_val[:, t], oof_mlp_ind[val_idx, t]):.4f}")
             # import pdb;pdb.set_trace()
 
     # single MLP per fold with custom loss (weighted MSE or standard MSE)
