@@ -12,7 +12,7 @@ warnings.filterwarnings('ignore')
 # ═══════════════════════════════════════════════════════════════════════════
 
 # Ridge regression alpha parameter
-RIDGE_ALPHA = 10
+RIDGE_ALPHA = 8
 
 # Available model predictions
 AVAILABLE_MODELS = ['xgb', 'lgb', 'cat', 'mlp', 'mlp_ind', 'pfn']

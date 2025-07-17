@@ -21,24 +21,25 @@ from utils import train_custom_mlp, optimize_predictions_for_mape, weighted_mse_
 SYNTHETIC_PATH = "synthetic_blends.csv"
 torch.set_num_threads(1)
 
+use_svr           = False      # include SVR?
+use_et            = False      # include Extra Trees?
+use_rf            = False      # include Random Forest?
 is_gpu            = False     # True → GPU trees & CatBoost
-use_lgbm          = False      # include LightGBM?
-use_cat           = False      # include CatBoost?
-is_mlp_enabled    = False      # include MLP branch?
 use_weights_in_loss = False    # False → weighted MSE (1/|y| weights), False → standard MSE
 remove_anomalies  = False
 add_physics_feats = True      # weighted-mean/var + spread features
 drop_frac_cols    = False     # drop fraction columns from dataframe
-
-# ───────── FLAGS ─────────
 use_syn_to_train  = False
 predict_syn       = False
-use_independent_mlp = False
+
+# ───────── FLAGS ─────────
+is_mlp_enabled    = True      # include MLP branch?
+use_lgbm          = True      # include LightGBM?
+use_cat           = True      # include CatBoost?
+use_independent_mlp = True
 use_pfn_transformer = True
-use_xgb           = False      # include XGBoost?
-use_rf            = False      # include Random Forest?
-use_et            = False      # include Extra Trees?
-use_svr           = False      # include SVR?
+use_xgb           = True      # include XGBoost?
+
 N_SPLITS, SEED    = 5, 42
 ridge_alpha       = 0.01 if use_xgb and use_rf and use_et and use_svr else 1.0
 if use_pfn_transformer:
@@ -397,6 +398,7 @@ if use_independent_mlp:
 
 # ───────── CV LOOP ─────────
 for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
+# for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X), 1),
                                     total=N_SPLITS, desc="Outer CV"):
     # if fold not in [2]:
     #     continue

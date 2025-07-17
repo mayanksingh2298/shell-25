@@ -106,24 +106,15 @@ XGB + LGB + CAT + MLP + ind MLP (with mlp bugfix) + PFM (tgt4 special) ->
 
 XGB + LGB + CAT + MLP + ind MLP (with mlp bugfix) + PFM -> t3,4,6,7,8 (0.095 clamp) -> 95.17 (BEST YET)
 
-EXPTS:
-a100: training on best code with 5 folds but using old CVs (non stratified and with val having big nums)
+XGB + LGB + CAT + MLP + ind MLP (with mlp bugfix) + PFM -> t3,4,6,7,8 (0.1 clamp, ridge 8) -> 95.218 (BEST YET)
+
+old CV is bad!!
 
 TODOS:
-- try simple cnn
-    - try nn layer and then cnn
-    https://medium.com/spikelab/convolutional-neural-networks-on-tabular-datasets-part-1-4abdd67795b6 
-
-- 2 stage NN: feed predictions from stage 1 nn + raw features into another nn
-
 - autogluon, h2o, flaml
     - try to use autogluon with mape val metric
 
-- check mlp v/s cat preds v/s ensemble preds (to see why clamping is helping so much)
-    - Heat map of oof predictions
-    - Manually try the best ensemble out of all preds
-    - better ensemble techniques
-    - think about clamping only when underconfident!
+- weight decay in lr in mlp
 
 - feature engineering and hyperparametes
      - check logs to see which one is worse
@@ -139,6 +130,11 @@ TODOS:
 
     - cat also anything?
 
+- check mlp v/s cat preds v/s ensemble preds (to see why clamping is helping so much)
+    - Heat map of oof predictions
+    - Manually try the best ensemble out of all preds
+    - better ensemble techniques
+    - think about clamping only when underconfident!
 
 [FINAL LATER]
 4. Think about clamping to 0? [think about clamping only when underconfident!]

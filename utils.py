@@ -69,7 +69,7 @@ def train_custom_mlp(X_train, y_train, X_val, y_val, use_weights_in_loss=True, d
     torch.manual_seed(42)
     if torch.cuda.is_available():
         torch.cuda.manual_seed(42)
-        # device = 'cuda'
+        device = 'cuda'
     
     # Use RobustScaler for better handling of distribution shift
     # scaler = RobustScaler()
@@ -140,8 +140,8 @@ def train_custom_mlp(X_train, y_train, X_val, y_val, use_weights_in_loss=True, d
     best_model_state = None
     best_epoch = -1
     
-    for epoch in tqdm(range(epochs), desc="Training MLP epochs"):
-    # for epoch in range(epochs):
+    # for epoch in tqdm(range(epochs), desc="Training MLP epochs"):
+    for epoch in range(epochs):
         # Training
         model.train()
         batch_size = 64  # Define batch size

@@ -29,11 +29,11 @@ from tabpfn import TabPFNRegressor
 from sklearn.model_selection import StratifiedKFold
 from tabpfn.config import ModelInterfaceConfig
 from tabpfn.model.config import ModelConfig
-# from tabpfn_extensions.post_hoc_ensembles.sklearn_interface import AutoTabPFNRegressor
-from hypertab import HyperTabClassifier
-from autogluon.tabular import TabularDataset, TabularPredictor
-from autogluon.core.metrics import Scorer, make_scorer
-mape_scorer = make_scorer("mape", mean_absolute_percentage_error)
+from tabpfn_extensions.post_hoc_ensembles.sklearn_interface import AutoTabPFNRegressor
+# from hypertab import HyperTabClassifier
+# from autogluon.tabular import TabularDataset, TabularPredictor
+# from autogluon.core.metrics import Scorer, make_scorer
+# mape_scorer = make_scorer("mape", mean_absolute_percentage_error)
 
 class MAPEMetric(Metric):
     """
@@ -173,11 +173,11 @@ class TransformerBlock(nn.Module):
 
 def create_ft_transformer(n_features, n_targets):
     """Create FT Transformer model using rtdl if available, otherwise custom implementation"""
-    from hypertab import HyperTabClassifier
-    DEVICE = "cuda:0" if torch.cuda.is_available() else "cpu"
+    # from hypertab import HyperTabClassifier
+    # DEVICE = "cuda:0" if torch.cuda.is_available() else "cpu"
 
-    clf = HyperTabClassifier(0.5, device=DEVICE, test_nodes=100, epochs=10, hidden_dims=5,)
-    return clf
+    # clf = HyperTabClassifier(0.5, device=DEVICE, test_nodes=100, epochs=10, hidden_dims=5,)
+    # return clf
         
     
     
@@ -185,7 +185,7 @@ def create_ft_transformer(n_features, n_targets):
     # tabpfn_config = ModelInterfaceConfig()
     # # tabpfn_config.POLYNOMIAL_FEATURES = "all"
     # # model_config = ModelConfig(emsize=100)
-    # model = TabPFNRegressor(random_state=42, n_estimators = 9)
+    # model = TabPFNRegressor(random_state=42, )
     
     
     
@@ -198,13 +198,13 @@ def create_ft_transformer(n_features, n_targets):
     #     # n_jobs=1,
     #     # n_jobs_inference=1,
     # )
-    # from tabpfn_extensions.hpo import TunedTabPFNRegressor
-    # model = TunedTabPFNRegressor(
-    #     random_state=42,
-    #     # ignore_pretraining_limits=True,
-    #     # n_jobs=1,
-    #     # n_jobs_inference=1,
-    # )
+    from tabpfn_extensions.hpo import TunedTabPFNRegressor
+    model = TunedTabPFNRegressor(
+        random_state=42,
+        # ignore_pretraining_limits=True,
+        # n_jobs=1,
+        # n_jobs_inference=1,
+    )
     
     return model
 
@@ -217,12 +217,12 @@ def create_ft_transformer(n_features, n_targets):
         # categories = (10, 5, 6, 5, 8),      # tuple containing the number of unique values within each category
         categories = (),
         num_continuous = 55,                # number of continuous values
-        dim = 16,                           # dimension, paper set at 32
+        dim = 32,                           # dimension, paper set at 32
         dim_out = 1,                        # binary prediction, but could be anything
-        depth = 4,                          # depth, paper recommended 6
-        heads = 2,                          # heads, paper recommends 8
-        attn_dropout = 0.5,                 # post-attention dropout
-        ff_dropout = 0.5,                    # feed forward dropout
+        depth = 3,                          # depth, paper recommended 6
+        heads = 6,                          # heads, paper recommends 8
+        attn_dropout = 0.1,                 # post-attention dropout
+        ff_dropout = 0.1,                    # feed forward dropout
     )
     
     # print("using tabm")
@@ -363,7 +363,7 @@ def train_ft_transformer(model, train_loader, val_loader, epochs=MAX_EPOCHS, pat
     #     eval_set=[(X_valid, y_valid)]
     # )
     
-    optimizer = optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-3)
+    optimizer = optim.AdamW(model.parameters(), lr=1e-4, weight_decay=1e-3)
     # scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.8, patience=10)
     
     best_val_loss = float('inf')
@@ -405,6 +405,7 @@ def train_ft_transformer(model, train_loader, val_loader, epochs=MAX_EPOCHS, pat
         avg_train_loss = train_loss / n_batches
         tmp_y = torch.cat(tmp_y, dim=0)
         tmp_preds = torch.cat(tmp_preds, dim=0)
+        # import pdb;pdb.set_trace()
         train_mape = mean_absolute_percentage_error(tmp_y.to("cpu"), tmp_preds.detach().to("cpu"))
         
         # Validation
@@ -588,39 +589,42 @@ for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X, y, train_df), desc=
         
         
         # Create data loaders
-        # train_dataset = TensorDataset(torch.FloatTensor(X_train_scaled), torch.FloatTensor(y_train_fold))
-        # val_dataset = TensorDataset(torch.FloatTensor(X_val_scaled), torch.FloatTensor(y_val_fold))
+        train_dataset = TensorDataset(torch.FloatTensor(X_train_scaled), torch.FloatTensor(y_train_fold_target))
+        val_dataset = TensorDataset(torch.FloatTensor(X_val_scaled), torch.FloatTensor(y_val_fold_target))
         
-        # train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True)
-        # val_loader = DataLoader(val_dataset, batch_size=BATCH_SIZE, shuffle=False)
+        train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True)
+        val_loader = DataLoader(val_dataset, batch_size=BATCH_SIZE, shuffle=False)
         
         # Create and train model
         # Create pandas DataFrames for AutoGluon
         # Convert numpy arrays to pandas DataFrames
-        train_df_target = pd.DataFrame(X_train_scaled)
-        val_df_target = pd.DataFrame(X_val_scaled)
-        test_df_target = pd.DataFrame(X_test_scaled)
+        # train_df_target = pd.DataFrame(X_train_scaled)
+        # val_df_target = pd.DataFrame(X_val_scaled)
+        # test_df_target = pd.DataFrame(X_test_scaled)
         
-        # Add target column
-        train_df_target['target'] = y_train_fold_target
-        val_df_target['target'] = y_val_fold_target
-        val_df_without_target = val_df_target.drop(columns=['target'])
+        # # Add target column
+        # train_df_target['target'] = y_train_fold_target
+        # val_df_target['target'] = y_val_fold_target
+        # val_df_without_target = val_df_target.drop(columns=['target'])
         
-        # Convert to TabularDataset for AutoGluon
-        train_data = TabularDataset(train_df_target)
-        val_data = TabularDataset(val_df_target)
-        test_data = TabularDataset(test_df_target)
+        # # Convert to TabularDataset for AutoGluon
+        # train_data = TabularDataset(train_df_target)
+        # val_data = TabularDataset(val_df_target)
+        # test_data = TabularDataset(test_df_target)
         
-        predictor = TabularPredictor(
-            label='target',
-            eval_metric=mape_scorer,
-            verbosity=3
-        ).fit(
-            train_data=train_data,
-            tuning_data=val_data,
-        )
-        preds = predictor.predict(val_df_without_target)
-        # model = create_ft_transformer(n_features, n_targets,)
+        # predictor = TabularPredictor(
+        #     label='target',
+        #     eval_metric=mape_scorer,
+        #     verbosity=3
+        # ).fit(
+        #     train_data=train_data,
+        #     tuning_data=val_data,
+        # )
+        # preds = predictor.predict(val_df_without_target)
+
+
+
+        model = create_ft_transformer(n_features, n_targets,)
         # print(f"  Model parameters: {sum(p.numel() for p in model.parameters()):,}")
         
         # Train model
@@ -628,11 +632,12 @@ for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X, y, train_df), desc=
     
         # model: HyperTabClassifier
         # # model.fit(X_train_scaled, y_train_fold, eval_set=[(X_val_scaled, y_val_fold)], eval_metric=['mae', MAPEMetric], max_epochs=10000, patience=1000,
-        # model.fit(X_train_scaled, y_train_fold_target,)
+        model.fit(X_train_scaled, y_train_fold_target,)
         # # import pdb; pdb.set_trace()
         # # preds = model.predict(X_val_scaled).numpy()
-        # preds = model.predict(X_val_scaled)
-        val_score = mean_absolute_percentage_error(y_val_fold_target.squeeze(), preds.to_numpy())
+        preds = model.predict(X_val_scaled)
+        # val_score = mean_absolute_percentage_error(y_val_fold_target.squeeze(), preds.to_numpy())
+        val_score = mean_absolute_percentage_error(y_val_fold_target.squeeze(), preds)
         print(f"Val score for target {target}: ", val_score)
         import pdb;pdb.set_trace()
     continue

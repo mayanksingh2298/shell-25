@@ -25,7 +25,7 @@ torch.set_num_threads(1)
 
 # ───────── CNN ARCHITECTURE ─────────
 class TabularCNN(nn.Module):
-    def __init__(self, input_size, output_size=1, dropout=0.3, num_conv_blocks=3, use_pre_nn=False):
+    def __init__(self, input_size, output_size=1, dropout=0.3, num_conv_blocks=3, use_pre_nn=False, use_conv2d=True):
         super(TabularCNN, self).__init__()
         
         # Store configuration
@@ -33,13 +33,15 @@ class TabularCNN(nn.Module):
         self.num_conv_blocks = num_conv_blocks
         self.use_pre_nn = use_pre_nn
         self.dropout_rate = dropout
+        self.use_conv2d = use_conv2d
         
         # Optional neural net layer before conv blocks
         if self.use_pre_nn:
-            self.pre_nn = nn.Linear(input_size, 128)
-            self.pre_nn_bn = nn.BatchNorm1d(128)
+            conv_input_size = 64
+
+            self.pre_nn = nn.Linear(input_size, conv_input_size)
+            self.pre_nn_bn = nn.BatchNorm1d(conv_input_size)
             self.pre_nn_dropout = nn.Dropout(dropout)
-            conv_input_size = 128
         else:
             conv_input_size = input_size
         
@@ -50,14 +52,21 @@ class TabularCNN(nn.Module):
         
         # Channel progression: start with 1 input channel, then 64, 128, 256, 512, ...
         in_channels = 1
-        base_channels = 64
+        base_channels = 16
         
         for i in range(num_conv_blocks):
-            out_channels = base_channels * (2 ** i)  # 64, 128, 256, 512, ...
+            out_channels = base_channels * (2 ** (i))  # 64, 128, 256, 512, ...
             
-            conv = nn.Conv1d(in_channels=in_channels, out_channels=out_channels, kernel_size=3, padding=1)
-            bn = nn.BatchNorm1d(out_channels)
-            pool = nn.MaxPool1d(kernel_size=2, padding=1)
+            if use_conv2d:
+                # Using Conv2d
+                conv = nn.Conv2d(in_channels=in_channels, out_channels=out_channels, kernel_size=(3, 3), padding=(1, 1))
+                bn = nn.BatchNorm2d(out_channels)
+                pool = nn.MaxPool2d(kernel_size=(2, 2), padding=(1, 1))
+            else:
+                # Using Conv1d
+                conv = nn.Conv1d(in_channels=in_channels, out_channels=out_channels, kernel_size=3, padding=1)
+                bn = nn.BatchNorm1d(out_channels)
+                pool = nn.MaxPool1d(kernel_size=2, padding=1)
             
             self.conv_blocks.append(conv)
             self.bn_blocks.append(bn)
@@ -104,8 +113,20 @@ class TabularCNN(nn.Module):
         else:
             x = torch.randn(1, conv_input_size)
         
-        # Reshape for conv layers: (batch_size, features) -> (batch_size, 1, features)
-        x = x.unsqueeze(1)
+        if self.use_conv2d:
+            # Reshape for conv2d layers: (batch_size, features) -> (batch_size, 1, height, width)
+            # For tabular data, we'll reshape to a square-like grid
+            side_length = int(np.ceil(np.sqrt(conv_input_size)))
+            # Pad with zeros to make it a perfect square
+            padded_length = side_length * side_length
+            if x.shape[1] < padded_length:
+                padding = torch.zeros(x.shape[0], padded_length - x.shape[1])
+                x = torch.cat([x, padding], dim=1)
+            
+            x = x.view(x.shape[0], 1, side_length, side_length)
+        else:
+            # Reshape for conv1d layers: (batch_size, features) -> (batch_size, 1, features)
+            x = x.unsqueeze(1)
         
         # Pass through all conv blocks
         for i in range(self.num_conv_blocks):
@@ -124,8 +145,20 @@ class TabularCNN(nn.Module):
             x = F.relu(x)
             x = self.pre_nn_dropout(x)
         
-        # Reshape input: (batch_size, features) -> (batch_size, 1, features)
-        x = x.unsqueeze(1)
+        if self.use_conv2d:
+            # Reshape for conv2d layers: (batch_size, features) -> (batch_size, 1, height, width)
+            # For tabular data, we'll reshape to a square-like grid
+            side_length = int(np.ceil(np.sqrt(x.shape[1])))
+            # Pad with zeros to make it a perfect square
+            padded_length = side_length * side_length
+            if x.shape[1] < padded_length:
+                padding = torch.zeros(x.shape[0], padded_length - x.shape[1], device=x.device)
+                x = torch.cat([x, padding], dim=1)
+            
+            x = x.view(x.shape[0], 1, side_length, side_length)
+        else:
+            # Reshape for conv1d layers: (batch_size, features) -> (batch_size, 1, features)
+            x = x.unsqueeze(1)
         
         # Pass through all conv blocks
         for i in range(self.num_conv_blocks):
@@ -185,6 +218,7 @@ def train_cnn_model(X_train, y_train, X_val, y_val, use_weights_in_loss=False, d
     torch.manual_seed(42)
     if torch.cuda.is_available():
         torch.cuda.manual_seed(42)
+        device = 'cuda'
     
     # Convert to tensors
     X_train_tensor = torch.FloatTensor(X_train)
@@ -196,7 +230,7 @@ def train_cnn_model(X_train, y_train, X_val, y_val, use_weights_in_loss=False, d
     model = TabularCNN(
         input_size=X_train.shape[1], 
         output_size=1,
-        dropout=0.2,
+        dropout=0,
         num_conv_blocks=1,
         use_pre_nn=True
     )
@@ -206,8 +240,8 @@ def train_cnn_model(X_train, y_train, X_val, y_val, use_weights_in_loss=False, d
     # Create optimizer
     optimizer = optim.Adam(
         model.parameters(), 
-        lr=0.002, 
-        weight_decay=1e-5
+        lr=0.001, 
+        weight_decay=1e-4
     )
     
     # Learning rate scheduler
@@ -276,7 +310,7 @@ def train_cnn_model(X_train, y_train, X_val, y_val, use_weights_in_loss=False, d
             # Calculate MAPE for validation
             val_loss = mean_absolute_percentage_error(y_val_tensor.squeeze().to("cpu"), val_pred)
             
-            if epoch % 4 == 0 and verbose:
+            if epoch % 20 == 0 and verbose:
                 print(f"Epoch: {epoch} (Best: {best_epoch}), train_loss: {train_loss:.6f}, train_mape: {train_mape:.6f}, val_mape: {val_loss:.6f}")
         
         # Learning rate scheduling
@@ -495,8 +529,8 @@ blend_cols   = [c for c in train_df.columns if c.startswith("BlendProperty")]
 extra_cols   = [c for c in train_df.columns
                 if c.startswith(("wmean_", "wvar_", "wssquares_", "wlse_", "wrms_", "whmean_", "spread_", "rk_", "clr_", "max_", "min_", "range_", "blend_entropy", "high_comp", "max_frac", "min_frac", "range_frac", "frac_prod_", "frac_sq_"))]
 all_cols     = list(feature_cols) + (extra_cols if add_physics_feats else [])
-index_original = 9999999999
-# index_original = 55
+# index_original = 9999999999
+index_original = 55
 try:
     firsindex_of_rk_cols = all_cols.index("rk_pair0_1_prop1_term0")
 except Exception as e:
@@ -562,7 +596,7 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
         if t in [8,2,0]:
             monotone_constraints = "(0,0,0,0,1)"
 
-        if t not in [8]:
+        if t not in [1]:
             continue
 
         # CNN Training (one model per target)
