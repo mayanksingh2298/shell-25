@@ -105,8 +105,14 @@ TODOS:
     - better ensemble techniques
 
 - feature engineering and hyperparametes for SPECIC TECHs INDIVIDUALLY
+    - ml: 
+        - multiply with fracs or not
+        - loss weighted or not
+        - lr
+        - 64 or 64,32 or 128
+        - dropout 0.1 or 0.2 
 
-- train mlp with smaller lr
+    - cat also anything?
 
 
 [FINAL LATER]

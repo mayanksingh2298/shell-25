@@ -418,8 +418,8 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
         #     firsindex_of_rk_cols=9999999
         
         
-        
-        # if t not in [0]:
+        # 6, 7, 8, 2, 4
+        # if t not in [2, ]:
         #     continue
 
         
