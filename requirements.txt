@@ -12,9 +12,9 @@ xgboost>=2.0
 catboost>=1.2.6
 
 # --- PyTorch (GPU build will be fetched from the cu122 index) ---
-torch==2.3.0
-torchvision==0.18.0
-torchaudio==2.3.0
+torch==2.7.1
+torchvision
+torchaudio
 
 # --- PyTorch Geometric meta-package (will pull correct CUDA wheels) ---
 torch-geometric==2.5.3     # meta-pkg; depends on scatter/sparse/cluster
@@ -26,3 +26,7 @@ optuna-integration[catboost]
 imbalanced-learn
 tab-transformer-pytorch
 pytorch-tabnet
+tabpfn
+tabpfn-extensions[all]
+hypertab
+autogluon

@@ -71,17 +71,27 @@ XGB + RF + ET + SVR + CAT + MLP + ind MLP [20 fold]-> 90.16 -> 0.05 clamp -> 94.
 
 XGB + RF + ET + SVR + CAT + MLP + ind MLP (with mlp bugfix) -> 88.184 -> 0.065 clamp -> 94.28
 
-TODOS:
-- try HyperTab
+ridge_alpha 10
+XGB + RF + ET + SVR + CAT + MLP + ind MLP (with mlp bugfix) + PFM -> 88.12 -> 0.098 clamp -> 94.528
+XGB + SVR + CAT + MLP + ind MLP (with mlp bugfix) + PFM -> xxx -> 0.098 clamp -> 94.617
 
-- try TabPFN
+XGB + LGB + CAT + MLP + ind MLP (with mlp bugfix) + PFM -> xxx -> 0.095 clamp -> 94.733
+
+TODOS:
+- dont multiply the fraction to the component maybe for some features?
+
+- autogluon, h2o, flaml
+    - try to use autogluon with mape val metric
 
 - try simple cnn
-
-- try nn layer and then cnn
-https://medium.com/spikelab/convolutional-neural-networks-on-tabular-datasets-part-1-4abdd67795b6 
+    - try nn layer and then cnn
+    https://medium.com/spikelab/convolutional-neural-networks-on-tabular-datasets-part-1-4abdd67795b6 
 
 - 2 stage NN: feed predictions from stage 1 nn + raw features into another nn
+
+- clamping transformer preds doesn't help. does it mean it predicts small values correctly already?
+
+- why does clamping say 0.05 worsen but clamping 0.1 improve?
 
 - ft engineering for each target better
     - check logs to see which one is worse
@@ -90,14 +100,14 @@ https://medium.com/spikelab/convolutional-neural-networks-on-tabular-datasets-pa
     - grid search for ind mlp hyps
 
 - check mlp v/s cat preds v/s ensemble preds (to see why clamping is helping so much)
-
-- Manually try the best ensemble out of all preds
-
-- stage 1 0 predictor!!?!! (via MLP)
+    - Heat map of oof predictions
+    - Manually try the best ensemble out of all preds
+    - better ensemble techniques
 
 - feature engineering and hyperparametes for SPECIC TECHs INDIVIDUALLY
 
 - train mlp with smaller lr
+
 
 [FINAL LATER]
 4. Think about clamping to 0? [think about clamping only when underconfident!]

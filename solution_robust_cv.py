@@ -15,6 +15,7 @@ from catboost import CatBoostRegressor
 from tqdm import tqdm
 from scipy.optimize import minimize
 import torch
+from tabpfn import TabPFNRegressor
 from utils import train_custom_mlp, optimize_predictions_for_mape, weighted_mse_objective, mse_objective
 # Set torch to use single thread to avoid segmentation faults
 SYNTHETIC_PATH = "synthetic_blends.csv"
@@ -33,12 +34,15 @@ drop_frac_cols    = False     # drop fraction columns from dataframe
 use_syn_to_train  = False
 predict_syn       = False
 use_independent_mlp = True
+use_pfn_transformer = False
 use_xgb           = False      # include XGBoost?
 use_rf            = False      # include Random Forest?
 use_et            = False      # include Extra Trees?
 use_svr           = False      # include SVR?
-N_SPLITS, SEED    = 5, 42
+N_SPLITS, SEED    = 20, 42
 ridge_alpha       = 0.01 if use_xgb and use_rf and use_et and use_svr else 1.0
+if use_pfn_transformer:
+    ridge_alpha = 10
 is_clamp          = -1 if use_xgb and use_rf and use_et and use_svr else -1
 local_preds_clamper = 1e-10
 print(f"ridge_alpha: {ridge_alpha}")
@@ -378,6 +382,10 @@ if is_mlp_enabled:
     oof_mlp  = np.zeros((n_train, n_tgt))
     test_mlp = np.zeros((n_test,  n_tgt))
     syn_mlp = np.zeros((syn_X.shape[0], n_tgt))
+if use_pfn_transformer:
+    oof_pfn = np.zeros((n_train, n_tgt))
+    test_pfn = np.zeros((n_test,  n_tgt))
+    syn_pfn = np.zeros((syn_X.shape[0], n_tgt))
 if use_independent_mlp:
     oof_mlp_ind = np.zeros((n_train, n_tgt))
     test_mlp_ind = np.zeros((n_test,  n_tgt))
@@ -672,6 +680,15 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
                 # syn_mlp[:, :] += model(torch.FloatTensor(scaler.transform(syn_X))).numpy() / N_SPLITS
             print()
             print(f"CALCULATING MAPE AGAIN ind mlp: {mean_absolute_percentage_error(y_val[:, t], oof_mlp_ind[val_idx, t]):.4f}")
+        if use_pfn_transformer:
+            X_tr_pfn = X_tr[:,:index_original]
+            X_val_pfn = X_val[:,:index_original]
+            model = TabPFNRegressor(random_state=SEED,)
+            model.fit(X_tr_pfn, y_tr[:, t])
+            oof_pfn[val_idx, t] = model.predict(X_val_pfn)
+            test_pfn[:, t]     += model.predict(X_test[:,:index_original]) / N_SPLITS
+            # syn_pfn[:, t]     += model.predict(syn_X) / N_SPLITS
+            print(f"CALCULATING MAPE AGAIN PFN: {mean_absolute_percentage_error(y_val[:, t], oof_pfn[val_idx, t]):.4f}")
             # import pdb;pdb.set_trace()
 
     # single MLP per fold with custom loss (weighted MSE or standard MSE)
@@ -699,6 +716,8 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
         # import pdb;pdb.set_trace()
     if use_independent_mlp:
         print(f"Fold {fold} ind MLP MAPE: {mean_absolute_percentage_error(y_val, oof_mlp_ind[val_idx, :]):.4f}")
+    if use_pfn_transformer:
+        print(f"Fold {fold} PFN MAPE: {mean_absolute_percentage_error(y_val, oof_pfn[val_idx, :]):.4f}")
     if use_xgb:
         print(f"Fold {fold} XGB MAPE: {mean_absolute_percentage_error(y_val, oof_xgb[val_idx, :]):.4f}")
     if use_lgbm:
@@ -730,6 +749,8 @@ if is_mlp_enabled:
     print(" MLP :", mean_absolute_percentage_error(y, oof_mlp))
 if use_independent_mlp:
     print(" ind MLP :", mean_absolute_percentage_error(y, oof_mlp_ind))
+if use_pfn_transformer:
+    print(" PFN :", mean_absolute_percentage_error(y, oof_pfn))
 
 # ───────── STACKING ─────────
 final_pred = np.zeros((n_test, n_tgt))
@@ -764,6 +785,9 @@ for t in range(n_tgt):
     if use_independent_mlp:
         data[f"oof_mlp_ind_{t}"] = oof_mlp_ind[:, t]
         data[f"test_mlp_ind_{t}"] = test_mlp_ind[:, t]
+    if use_pfn_transformer:
+        data[f"oof_pfn_{t}"] = oof_pfn[:, t]
+        data[f"test_pfn_{t}"] = test_pfn[:, t]
     pickle.dump(data, open("data.pkl", "wb"))
 
 # cat_data = pickle.load(open("data_good_cat.pkl", "rb"))
@@ -809,6 +833,11 @@ for t in range(n_tgt):
         features_train.append(oof_mlp_ind[:, t])
         features_test.append(test_mlp_ind[:, t])
         features_syn.append(syn_mlp_ind[:, t])
+
+    if use_pfn_transformer:
+        features_train.append(oof_pfn[:, t])
+        features_test.append(test_pfn[:, t])
+        features_syn.append(syn_pfn[:, t])
 
     meta_train = np.column_stack(features_train)
     meta_test  = np.column_stack(features_test)
@@ -958,5 +987,14 @@ if use_independent_mlp:
                 ).to_csv(fname, index=False)
     fname = "subs/test/mlp_ind.csv"
     pd.DataFrame(test_mlp_ind,
+                columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
+                ).assign(ID=test_ids).to_csv(fname, index=False)
+if use_pfn_transformer:
+    fname = "subs/oof/pfn.csv"
+    pd.DataFrame(oof_pfn,
+                columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
+                ).to_csv(fname, index=False)
+    fname = "subs/test/pfn.csv"
+    pd.DataFrame(test_pfn,
                 columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
                 ).assign(ID=test_ids).to_csv(fname, index=False)

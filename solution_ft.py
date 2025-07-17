@@ -25,7 +25,15 @@ from tab_transformer_pytorch import FTTransformer
 from pytorch_tabnet.tab_model import TabNetClassifier, TabNetRegressor
 from pytorch_tabnet.metrics import Metric
 from utils import optimize_predictions_for_mape
-
+from tabpfn import TabPFNRegressor
+from sklearn.model_selection import StratifiedKFold
+from tabpfn.config import ModelInterfaceConfig
+from tabpfn.model.config import ModelConfig
+# from tabpfn_extensions.post_hoc_ensembles.sklearn_interface import AutoTabPFNRegressor
+from hypertab import HyperTabClassifier
+from autogluon.tabular import TabularDataset, TabularPredictor
+from autogluon.core.metrics import Scorer, make_scorer
+mape_scorer = make_scorer("mape", mean_absolute_percentage_error)
 
 class MAPEMetric(Metric):
     """
@@ -165,6 +173,42 @@ class TransformerBlock(nn.Module):
 
 def create_ft_transformer(n_features, n_targets):
     """Create FT Transformer model using rtdl if available, otherwise custom implementation"""
+    from hypertab import HyperTabClassifier
+    DEVICE = "cuda:0" if torch.cuda.is_available() else "cpu"
+
+    clf = HyperTabClassifier(0.5, device=DEVICE, test_nodes=100, epochs=10, hidden_dims=5,)
+    return clf
+        
+    
+    
+    # from tabpfn import TabPFNRegressor
+    # tabpfn_config = ModelInterfaceConfig()
+    # # tabpfn_config.POLYNOMIAL_FEATURES = "all"
+    # # model_config = ModelConfig(emsize=100)
+    # model = TabPFNRegressor(random_state=42, n_estimators = 9)
+    
+    
+    
+    # model.interface_config_ = tabpfn_config
+    # model.config_.emsize = 100
+    # model = AutoTabPFNRegressor(
+    #     # n_estimators=16,
+    #     random_state=42,
+    #     ignore_pretraining_limits=True,
+    #     # n_jobs=1,
+    #     # n_jobs_inference=1,
+    # )
+    # from tabpfn_extensions.hpo import TunedTabPFNRegressor
+    # model = TunedTabPFNRegressor(
+    #     random_state=42,
+    #     # ignore_pretraining_limits=True,
+    #     # n_jobs=1,
+    #     # n_jobs_inference=1,
+    # )
+    
+    return model
+
+
     # model = TabNetRegressor(optimizer_fn=torch.optim.Adam,
     # optimizer_params=dict(lr=1e-3))
     # return model
@@ -474,89 +518,164 @@ oof_preds = np.zeros_like(y)
 test_preds = np.zeros((X_test.shape[0], n_targets))
 
 # Cross-validation
-kf = KFold(n_splits=N_SPLITS, shuffle=True, random_state=SEED)
+# kf = KFold(n_splits=N_SPLITS, shuffle=True, random_state=SEED)
+class DistributionAwareCV:
+    """
+    Cross-validation that creates validation sets more similar to test distribution
+    """
+    def __init__(self, n_splits=5, test_data=None, stratify_col=None, random_state=42):
+        self.n_splits = n_splits
+        self.test_data = test_data
+        self.stratify_col = stratify_col
+        self.random_state = random_state
+        self.clamp = 1e-2  # Always force samples with any target < clamp into train
+    
+    def split(self, X, y=None, df=None):
+        """Create distribution-aware splits, always keeping any sample with any target < clamp in train."""
+        n_samples = X.shape[0]
+        
+        # Identify indices where any target is less than clamp
+        if y is not None:
+            # y shape: (n_samples, n_targets)
+            y = np.asarray(y)
+            force_train_mask = (np.abs(y) < self.clamp).any(axis=1)
+            force_train_indices = np.where(force_train_mask)[0]
+            candidate_indices = np.where(~force_train_mask)[0]
+        else:
+            force_train_indices = np.array([], dtype=int)
+            candidate_indices = np.arange(n_samples)
+        
+        if self.stratify_col is not None and df is not None:
+            stratify_values = df.iloc[candidate_indices][self.stratify_col].values
+            bins = np.percentile(stratify_values, np.linspace(0, 100, 6))
+            bin_indices = np.digitize(stratify_values, bins) - 1
+            bin_indices = np.clip(bin_indices, 0, 4)
+            skf = StratifiedKFold(n_splits=self.n_splits, shuffle=True, random_state=self.random_state)
+            for train_idx, val_idx in skf.split(X[candidate_indices], bin_indices):
+                # Map back to original indices
+                train_idx_full = np.concatenate([force_train_indices, candidate_indices[train_idx]])
+                val_idx_full = candidate_indices[val_idx]
+                yield np.sort(train_idx_full), np.sort(val_idx_full)
+        else:
+            kf = KFold(n_splits=self.n_splits, shuffle=True, random_state=self.random_state)
+            for train_idx, val_idx in kf.split(X[candidate_indices]):
+                train_idx_full = np.concatenate([force_train_indices, candidate_indices[train_idx]])
+                val_idx_full = candidate_indices[val_idx]
+                yield np.sort(train_idx_full), np.sort(val_idx_full)
+kf = DistributionAwareCV(n_splits=N_SPLITS, test_data=X_test, stratify_col='Component5_fraction', random_state=SEED)
 
 fold_results = []
 
-for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X), desc="Cross-Validation")):
+for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X, y, train_df), desc="Cross-Validation")):
     print(f"\n🔄 Fold {fold + 1}/{N_SPLITS}")
     
     # Split data
     X_train_fold, X_val_fold = X[train_idx], X[val_idx]
     y_train_fold, y_val_fold = y[train_idx], y[val_idx]
-
-    y_train_fold = y_train_fold[:,0].reshape(-1, 1)
-    y_val_fold = y_val_fold[:,0].reshape(-1, 1)
     
-    # Scale features
-    # scaler = StandardScaler()
-    # X_train_scaled = scaler.fit_transform(X_train_fold)
-    # X_val_scaled = scaler.transform(X_val_fold)
-    # X_test_scaled = scaler.transform(X_test)
-    X_train_scaled = X_train_fold
-    X_val_scaled = X_val_fold
-    X_test_scaled = X_test
-    
-    
-    # Create data loaders
-    train_dataset = TensorDataset(torch.FloatTensor(X_train_scaled), torch.FloatTensor(y_train_fold))
-    val_dataset = TensorDataset(torch.FloatTensor(X_val_scaled), torch.FloatTensor(y_val_fold))
-    
-    train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True)
-    val_loader = DataLoader(val_dataset, batch_size=BATCH_SIZE, shuffle=False)
-    
-    # Create and train model
-    model = create_ft_transformer(n_features, n_targets)
-    # print(f"  Model parameters: {sum(p.numel() for p in model.parameters()):,}")
-    
-    # Train model
-    model, train_losses, val_losses = train_ft_transformer(model, train_loader, val_loader)
-   
-    # model: TabNetRegressor
-    # model.fit(X_train_scaled, y_train_fold, eval_set=[(X_val_scaled, y_val_fold)], eval_metric=['mae', MAPEMetric], max_epochs=10000, patience=1000,
-    #         #    loss_fn=mape_loss,
-    #           )
-    # preds = model.predict(X_val_scaled)
-    # import pdb;pdb.set_trace()
-    
-    # Make predictions
-    model.eval()
-    with torch.no_grad():
-        # Validation predictions
-        val_dataset_pred = TensorDataset(torch.FloatTensor(X_val_scaled))
-        val_loader_pred = DataLoader(val_dataset_pred, batch_size=BATCH_SIZE, shuffle=False)
+    for target in [6,7,8,2,4]:
+        y_train_fold_target = y_train_fold[:,target].reshape(-1, 1)
+        y_val_fold_target = y_val_fold[:,target].reshape(-1, 1)
         
-        val_preds = []
-        for batch_x, in val_loader_pred:
-            batch_x = batch_x.to(DEVICE)
-            outputs = model(np.array([]), batch_x)
-            val_preds.append(outputs.cpu().numpy())
+        # Scale features
+        # scaler = StandardScaler()
+        # X_train_scaled = scaler.fit_transform(X_train_fold)
+        # X_val_scaled = scaler.transform(X_val_fold)
+        # X_test_scaled = scaler.transform(X_test)
+        X_train_scaled = X_train_fold
+        X_val_scaled = X_val_fold
+        X_test_scaled = X_test
         
-        val_preds = np.vstack(val_preds)
-        oof_preds[val_idx] = val_preds
         
-        # Test predictions
-        test_dataset_pred = TensorDataset(torch.FloatTensor(X_test_scaled))
-        test_loader_pred = DataLoader(test_dataset_pred, batch_size=BATCH_SIZE, shuffle=False)
+        # Create data loaders
+        # train_dataset = TensorDataset(torch.FloatTensor(X_train_scaled), torch.FloatTensor(y_train_fold))
+        # val_dataset = TensorDataset(torch.FloatTensor(X_val_scaled), torch.FloatTensor(y_val_fold))
         
-        test_preds_fold = []
-        for batch_x, in test_loader_pred:
-            batch_x = batch_x.to(DEVICE)
-            outputs = model(np.array([]), batch_x)
-            test_preds_fold.append(outputs.cpu().numpy())
+        # train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True)
+        # val_loader = DataLoader(val_dataset, batch_size=BATCH_SIZE, shuffle=False)
         
-        test_preds_fold = np.vstack(test_preds_fold)
-        test_preds += test_preds_fold / N_SPLITS
+        # Create and train model
+        # Create pandas DataFrames for AutoGluon
+        # Convert numpy arrays to pandas DataFrames
+        train_df_target = pd.DataFrame(X_train_scaled)
+        val_df_target = pd.DataFrame(X_val_scaled)
+        test_df_target = pd.DataFrame(X_test_scaled)
+        
+        # Add target column
+        train_df_target['target'] = y_train_fold_target
+        val_df_target['target'] = y_val_fold_target
+        val_df_without_target = val_df_target.drop(columns=['target'])
+        
+        # Convert to TabularDataset for AutoGluon
+        train_data = TabularDataset(train_df_target)
+        val_data = TabularDataset(val_df_target)
+        test_data = TabularDataset(test_df_target)
+        
+        predictor = TabularPredictor(
+            label='target',
+            eval_metric=mape_scorer,
+            verbosity=3
+        ).fit(
+            train_data=train_data,
+            tuning_data=val_data,
+        )
+        preds = predictor.predict(val_df_without_target)
+        # model = create_ft_transformer(n_features, n_targets,)
+        # print(f"  Model parameters: {sum(p.numel() for p in model.parameters()):,}")
+        
+        # Train model
+        # model, train_losses, val_losses = train_ft_transformer(model, train_loader, val_loader)
     
-    # Calculate fold MAPE
-    fold_mape = mean_absolute_percentage_error(y_val_fold.flatten(), val_preds.flatten())
-    fold_results.append(fold_mape)
+        # model: HyperTabClassifier
+        # # model.fit(X_train_scaled, y_train_fold, eval_set=[(X_val_scaled, y_val_fold)], eval_metric=['mae', MAPEMetric], max_epochs=10000, patience=1000,
+        # model.fit(X_train_scaled, y_train_fold_target,)
+        # # import pdb; pdb.set_trace()
+        # # preds = model.predict(X_val_scaled).numpy()
+        # preds = model.predict(X_val_scaled)
+        val_score = mean_absolute_percentage_error(y_val_fold_target.squeeze(), preds.to_numpy())
+        print(f"Val score for target {target}: ", val_score)
+        import pdb;pdb.set_trace()
+    continue
+import pdb;pdb.set_trace()
+        
+        # Make predictions
+    # model.eval()
+    # with torch.no_grad():
+    #     # Validation predictions
+    #     val_dataset_pred = TensorDataset(torch.FloatTensor(X_val_scaled))
+    #     val_loader_pred = DataLoader(val_dataset_pred, batch_size=BATCH_SIZE, shuffle=False)
+        
+    #     val_preds = []
+    #     for batch_x, in val_loader_pred:
+    #         batch_x = batch_x.to(DEVICE)
+    #         outputs = model(np.array([]), batch_x)
+    #         val_preds.append(outputs.cpu().numpy())
+        
+    #     val_preds = np.vstack(val_preds)
+    #     oof_preds[val_idx] = val_preds
+        
+    #     # Test predictions
+    #     test_dataset_pred = TensorDataset(torch.FloatTensor(X_test_scaled))
+    #     test_loader_pred = DataLoader(test_dataset_pred, batch_size=BATCH_SIZE, shuffle=False)
+        
+    #     test_preds_fold = []
+    #     for batch_x, in test_loader_pred:
+    #         batch_x = batch_x.to(DEVICE)
+    #         outputs = model(np.array([]), batch_x)
+    #         test_preds_fold.append(outputs.cpu().numpy())
+        
+    #     test_preds_fold = np.vstack(test_preds_fold)
+    #     test_preds += test_preds_fold / N_SPLITS
     
-    print(f"  Fold {fold + 1} MAPE: {fold_mape:.6f}")
+    # # Calculate fold MAPE
+    # fold_mape = mean_absolute_percentage_error(y_val_fold.flatten(), val_preds.flatten())
+    # fold_results.append(fold_mape)
     
-    # Clean up GPU memory
-    del model
-    torch.cuda.empty_cache() if torch.cuda.is_available() else None
+    # print(f"  Fold {fold + 1} MAPE: {fold_mape:.6f}")
+    
+    # # Clean up GPU memory
+    # del model
+    # torch.cuda.empty_cache() if torch.cuda.is_available() else None
 
 # ═══════════════════════════════════════════════════════════════════════════
 # RESULTS AND SUBMISSION

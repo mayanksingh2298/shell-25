@@ -4,30 +4,202 @@ from sklearn.model_selection import StratifiedKFold, cross_val_score
 from sklearn.metrics import classification_report, confusion_matrix, precision_recall_curve, roc_auc_score, average_precision_score
 from sklearn.metrics import recall_score, precision_score, f1_score, make_scorer
 from sklearn.preprocessing import StandardScaler, RobustScaler
-from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier
-from sklearn.linear_model import LogisticRegression
-from sklearn.svm import SVC
-from catboost import CatBoostClassifier
-import xgboost as xgb
-from imblearn.ensemble import BalancedRandomForestClassifier, BalancedBaggingClassifier
-from imblearn.over_sampling import SMOTE, ADASYN, BorderlineSMOTE
-from imblearn.under_sampling import EditedNearestNeighbours, TomekLinks
-from imblearn.combine import SMOTETomek, SMOTEENN
-from sklearn.utils.class_weight import compute_class_weight
 import matplotlib.pyplot as plt
 import seaborn as sns
 from tqdm import tqdm
 import warnings
 warnings.filterwarnings('ignore')
 from scipy.special import expit
+import torch
+import torch.nn as nn
+import torch.optim as optim
+from torch.nn import functional as F
+from utils import CustomMLP
+from imblearn.combine import SMOTETomek
+from sklearn.utils.class_weight import compute_class_weight
+from hypertab import HyperTabClassifier
+# Set torch to use single thread to avoid segmentation faults
+torch.set_num_threads(1)
+from tabpfn import TabPFNClassifier
 
+# ═══════════════════════════════════════════════════════════════════════════
+# MLP CLASSIFICATION MODEL
+# ═══════════════════════════════════════════════════════════════════════════
+
+class ClassificationMLP(nn.Module):
+    def __init__(self, input_size, hidden_sizes=[64], dropout=0.2):
+        super(ClassificationMLP, self).__init__()
+        
+        layers = []
+        prev_size = input_size
+        
+        for hidden_size in hidden_sizes:
+            layers.append(nn.Linear(prev_size, hidden_size))
+            layers.append(nn.ReLU())
+            layers.append(nn.Dropout(dropout))
+            prev_size = hidden_size
+        
+        # Output layer for binary classification
+        layers.append(nn.Linear(prev_size, 1))
+        layers.append(nn.Sigmoid())  # Sigmoid for binary classification
+        
+        self.network = nn.Sequential(*layers)
+    
+    def forward(self, x):
+        return self.network(x)
+
+def train_classification_mlp(X_train, y_train, X_val, y_val, class_weight=None, device='cpu', 
+                           epochs=2000, patience=500, verbose=False):
+    """
+    Train an MLP for binary classification
+    """
+    # Ensure we're using CPU to avoid segmentation faults
+    device = 'cpu'
+    
+    # Set random seed for reproducibility
+    torch.manual_seed(42)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed(42)
+    
+    # Convert to tensors
+    X_train_tensor = torch.FloatTensor(X_train)
+    y_train_tensor = torch.FloatTensor(y_train).unsqueeze(1)
+    X_val_tensor = torch.FloatTensor(X_val)
+    y_val_tensor = torch.FloatTensor(y_val).unsqueeze(1)
+    
+    # Create model
+    model = ClassificationMLP(
+        input_size=X_train.shape[1], 
+        hidden_sizes=[64, ],
+        dropout=0.1
+    )
+    
+    model.to(device)
+    
+    # Create optimizer
+    optimizer = optim.Adam(
+        model.parameters(), 
+        lr=0.002, 
+        weight_decay=1e-2
+    )
+    
+    # # Loss function with class weights
+    if class_weight is not None and len(class_weight) == 2:
+        # Calculate positive class weight for BCELoss
+        # pos_weight = torch.tensor([class_weight[1] / class_weight[0]])
+        criterion = nn.BCEWithLogitsLoss(pos_weight=torch.tensor([1]))
+        # Remove sigmoid from model since BCEWithLogitsLoss includes it
+        model.network = model.network[:-1]  # Remove sigmoid layer
+    else:
+        criterion = nn.BCELoss()
+    
+    # Training loop
+    best_val_f1 = 0
+    patience_counter = 0
+    best_model_state = None
+    best_epoch = -1
+    
+    for epoch in range(epochs):
+        # Training
+        model.train()
+        batch_size = 4
+        n_samples = X_train_tensor.shape[0]
+        indices = torch.randperm(n_samples)
+        total_train_loss = 0
+        
+        for start_idx in range(0, n_samples, batch_size):
+            end_idx = min(start_idx + batch_size, n_samples)
+            batch_indices = indices[start_idx:end_idx]
+            
+            X_batch = X_train_tensor[batch_indices].to(device)
+            y_batch = y_train_tensor[batch_indices].to(device)
+            
+            optimizer.zero_grad()
+            
+            if class_weight is not None and len(class_weight) == 2:
+                # Use BCEWithLogitsLoss
+                batch_pred = model(X_batch)
+                batch_loss = criterion(batch_pred, y_batch)
+            else:
+                # Use BCELoss with sigmoid
+                batch_pred = model(X_batch)
+                batch_loss = criterion(batch_pred, y_batch)
+            
+            batch_loss.backward()
+            optimizer.step()
+
+            total_train_loss += batch_loss.item() * len(batch_indices)
+        
+        train_loss = total_train_loss / n_samples
+        
+        # Calculate training F1 (handle logits vs probabilities correctly)
+        model.eval()
+        with torch.no_grad():
+            train_outputs = model(X_train_tensor).squeeze()
+            if class_weight is not None and len(class_weight) == 2:
+                # Using BCEWithLogitsLoss, outputs are logits
+                train_pred_proba = torch.sigmoid(train_outputs).to("cpu").numpy()
+            else:
+                # Using BCELoss, outputs are already probabilities
+                train_pred_proba = train_outputs.to("cpu").numpy()
+            train_pred_binary = (train_pred_proba > 0.5).astype(int)
+            train_f1 = f1_score(y_train, train_pred_binary, zero_division=0)
+        model.train()  # Switch back to training mode
+        
+        # Validation
+        model.eval()
+        with torch.no_grad():
+            # Process validation in batches
+            n_val_samples = X_val_tensor.shape[0]
+            val_preds = []
+            
+            for start_idx in range(0, n_val_samples, batch_size):
+                end_idx = min(start_idx + batch_size, n_val_samples)
+                val_batch = X_val_tensor[start_idx:end_idx].to(device)
+                batch_pred = model(val_batch)
+                val_preds.append(batch_pred)
+            
+            val_outputs = torch.cat(val_preds, dim=0).squeeze()
+            if class_weight is not None and len(class_weight) == 2:
+                # Using BCEWithLogitsLoss, outputs are logits
+                val_pred_proba = torch.sigmoid(val_outputs).to("cpu").numpy()
+            else:
+                # Using BCELoss, outputs are already probabilities  
+                val_pred_proba = val_outputs.to("cpu").numpy()
+            val_pred_binary = (val_pred_proba > 0.5).astype(int)
+            
+            # Calculate F1 score for validation
+            val_f1 = f1_score(y_val, val_pred_binary)
+            
+            if epoch % 10 == 0 and verbose:
+                print(f"Epoch: {epoch} (Best: {best_epoch}), train_loss: {train_loss:.6f}, train_f1: {train_f1:.6f}, val_f1: {val_f1:.6f}")
+        
+        # Early stopping check
+        if val_f1 > best_val_f1:
+            best_val_f1 = val_f1
+            patience_counter = 0
+            # Create a deep copy of the model state to avoid reference issues
+            best_model_state = {k: v.clone() for k, v in model.state_dict().items()}
+            best_epoch = epoch
+        else:
+            patience_counter += 1
+            if patience_counter >= patience:
+                break
+    
+    import pdb; pdb.set_trace()
+    # Load best model
+    if best_model_state is not None:
+        model.load_state_dict(best_model_state)
+    model.eval()
+    
+    return model
 
 # ═══════════════════════════════════════════════════════════════════════════
 # CONFIGURATION
 # ═══════════════════════════════════════════════════════════════════════════
 
 # Zero definition threshold
-ZERO_THRESHOLD = 1e-2  # |y| < 0.001 is considered zero
+ZERO_THRESHOLD = 1e-1  # |y| < 0.001 is considered zero
 
 # Cross-validation setup
 N_SPLITS = 5
@@ -39,11 +211,12 @@ USE_RESAMPLING = True
 USE_COST_SENSITIVE = True
 
 print("="*80)
-print("SPECIALIZED ZERO PREDICTION SOLUTION")
+print("SPECIALIZED ZERO PREDICTION SOLUTION - MLP BASED")
 print("="*80)
 print(f"Zero threshold: {ZERO_THRESHOLD}")
 print(f"Cross-validation: {N_SPLITS}-fold")
 print(f"Random seed: {SEED}")
+print(f"Using MLP (Multi-Layer Perceptron) for binary classification")
 
 # ═══════════════════════════════════════════════════════════════════════════
 # DATA LOADING AND FEATURE ENGINEERING
@@ -117,7 +290,7 @@ def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
                   for p in range(1,11) for t in range(rk_features.shape[1]//100)]
     
     rk_df = pd.DataFrame(rk_features, columns=rk_columns, index=df.index)
-    # df = pd.concat([df, rk_df], axis=1)
+    df = pd.concat([df, rk_df], axis=1)
 
     return df
 
@@ -178,6 +351,8 @@ test_feats = test_df.copy()
 print("Adding physics features...")
 train_df = add_phys_feats(train_df.copy())
 test_feats = add_phys_feats(test_feats.copy())
+
+beg_index = 55
 
 # Define feature and target columns
 feature_cols = train_df.columns[:55]  # Original features
@@ -243,51 +418,38 @@ print(f"\nOverall: {total_zeros}/{total_samples} zeros ({overall_zero_ratio*100:
 # ═══════════════════════════════════════════════════════════════════════════
 
 def get_models(class_weights=None):
-    """Get dictionary of models optimized for imbalanced classification"""
+    """Get dictionary of MLP models optimized for imbalanced classification"""
     models = {}
     
-    if USE_COST_SENSITIVE:
-        # Cost-sensitive models
-        models['RF_balanced'] = RandomForestClassifier(
-            n_estimators=200, max_depth=6, 
-            # min_samples_split=10,
-            # class_weight='balanced', 
-            class_weight={0:1, 1:20}, 
-            random_state=SEED, 
-            n_jobs=-1
-        )
-        
-        # models['XGB_balanced'] = xgb.XGBClassifier(
-        #     n_estimators=200, max_depth=6, learning_rate=0.1,
-        #     scale_pos_weight=100,  # High weight for positive class
-        #     random_state=SEED, n_jobs=-1
-        # )
-        
-        # models['CatBoost_balanced'] = CatBoostClassifier(
-        #         iterations=10000, learning_rate=0.00003169715332510228, depth=3,
-        #         # l2_leaf_reg=1.3737612982972793, 
-        #         early_stopping_rounds=20000,
-        #         loss_function="Logloss",  # Binary classification
-        #         random_seed=SEED, task_type="CPU",
-        #         od_type="Iter", verbose=True,eval_metric=RecallMetric(),
-        #         class_weights=[1, 3]
-        #     )
-        
-        # models['LogReg_balanced'] = LogisticRegression(
-        #     class_weight='balanced', max_iter=1000, random_state=SEED
-        # )
+    # # MLP with class weights for imbalanced data
+    # models['MLP_balanced'] = {
+    #     'type': 'mlp',
+    #     'class_weight': class_weights,
+    #     'hidden_sizes': [64, 32],
+    #     'dropout': 0.3,
+    #     'epochs': 3000,
+    #     'patience': 800
+    # }
     
-    # if USE_ENSEMBLE:
-    #     # Ensemble methods for imbalanced data
-    #     models['BalancedRF'] = BalancedRandomForestClassifier(
-    #         n_estimators=200, max_depth=10, min_samples_split=10,
-    #         random_state=SEED, n_jobs=-1
-    #     )
-        
-    #     models['BalancedBagging'] = BalancedBaggingClassifier(
-    #         estimator=RandomForestClassifier(n_estimators=50, max_depth=8),
-    #         n_estimators=10, random_state=SEED, n_jobs=-1
-    #     )
+    # # MLP with different architecture
+    # models['MLP_deep'] = {
+    #     'type': 'mlp',
+    #     'class_weight': class_weights,
+    #     'hidden_sizes': [128, 64, 32],
+    #     'dropout': 0.2,
+    #     'epochs': 2500,
+    #     'patience': 600
+    # }
+    
+    # Simple MLP
+    models['MLP_simple'] = {
+        'type': 'mlp',
+        'class_weight': class_weights,
+        'hidden_sizes': [64],
+        'dropout': 0.4,
+        'epochs': 2000,
+        'patience': 500
+    }
     
     return models
 
@@ -307,27 +469,7 @@ def get_resampling_strategies():
 # EVALUATION METRICS
 # ═══════════════════════════════════════════════════════════════════════════
 
-class RecallMetric:
-    # def get_profit(self, y_true, y_pred):
-    #     return mean_absolute_percentage_error(y_true, y_pred)
-    
-    def is_max_optimal(self):
-        return True 
-
-    def evaluate(self, approxes, target, weight):            
-        assert len(approxes) == 1
-        assert len(target) == len(approxes[0])
-
-        # print(approxes)
-        y_pred = np.rint(expit(approxes[0]))
-        y_true = target.astype(int)
-
-        # recall = recall_score(y_true, y_pred, zero_division=0)
-        f1 = f1_score(y_true, y_pred, zero_division=0)
-        return f1, 1
-
-    def get_final_error(self, error, weight):
-        return error
+# RecallMetric class removed since we're using MLP instead of CatBoost
 
 
 def comprehensive_evaluation(y_true, y_pred, y_proba=None, target_name="Target"):
@@ -377,7 +519,7 @@ def comprehensive_evaluation(y_true, y_pred, y_proba=None, target_name="Target")
 # MAIN TRAINING AND EVALUATION LOOP
 # ═══════════════════════════════════════════════════════════════════════════
 
-print("\n3. TRAINING SPECIALIZED ZERO PREDICTION MODELS...")
+print("\n3. TRAINING MLP-BASED ZERO PREDICTION MODELS...")
 print("-" * 50)
 
 # Results storage
@@ -432,10 +574,14 @@ for target_idx, target_col in enumerate(tqdm(blend_cols, desc="Processing target
         y_train_fold, y_val_fold = y_target[train_idx], y_target[val_idx]
         
         # Scale features
-        scaler = RobustScaler()
-        X_train_scaled = scaler.fit_transform(X_train_fold)
-        X_val_scaled = scaler.transform(X_val_fold)
-        X_test_scaled = scaler.transform(X_test)
+        # scaler = RobustScaler()
+        # X_train_scaled = scaler.fit_transform(X_train_fold)
+        # X_val_scaled = scaler.transform(X_val_fold)
+        # X_test_scaled = scaler.transform(X_test)
+
+        X_train_scaled = X_train_fold
+        X_val_scaled = X_val_fold
+        X_test_scaled = X_test
         
         fold_best_f1 = 0
         fold_best_pred = None
@@ -471,43 +617,95 @@ for target_idx, target_col in enumerate(tqdm(blend_cols, desc="Processing target
         #         print(f"   ❌ Error with {model_name}: {e}")
         #         continue
         
-        # Try models with resampling
-        for resample_name, resampler in resampling_strategies.items():
-            for model_name, model in models.items():
-                try:
-                    model: RandomForestClassifier
-                    # Apply resampling
-                    X_resampled, y_resampled = resampler.fit_resample(X_train_scaled, y_train_fold)
-                    
-                    # Train model
-                    # model.fit(X_resampled, y_resampled, verbose=True, eval_set=[(X_val_scaled, y_val_fold)],)
-                    model.fit(X_resampled, y_resampled  )
-                    
-                    # Predict
-                    val_pred = model.predict(X_val_scaled)
-                    val_proba = model.predict_proba(X_val_scaled)[:, 1]
-                    test_pred_fold = model.predict_proba(X_test_scaled)[:, 1]
-                    
-                    # Evaluate
-                    train_f1 = f1_score(y_resampled, model.predict(X_resampled), zero_division=0)
-                    fold_f1 = f1_score(y_val_fold, val_pred, zero_division=0)
-                    print(f"Fold f1: {fold_f1}")
-                    print(f"Train f1: {train_f1}")
-                    import pdb; pdb.set_trace()
-                    
-                    if fold_f1 > fold_best_f1:
-                        fold_best_f1 = fold_f1
-                        fold_best_pred = val_pred
-                        fold_best_proba = val_proba
-                        fold_best_test = test_pred_fold
-                        best_model_info = (model_name, resample_name)
+        # Try MLP models with resampling
+        # for resample_name, resampler in resampling_strategies.items():
+        for model_name, model_config in models.items():
+            # Apply resampling
+            X_train_scaled_small = X_train_scaled[:, :beg_index]
+            X_val_scaled_small = X_val_scaled[:, :beg_index]
+            X_test_scaled_small = X_test_scaled[:, :beg_index]
+
+            # X_resampled, y_resampled = resampler.fit_resample(X_train_scaled_small, y_train_fold)
+            X_resampled = X_train_scaled_small
+            y_resampled = y_train_fold
+            
+            # Train MLP model
+            # mlp_model = train_classification_mlp(
+            #     X_resampled, y_resampled, X_val_scaled_small, y_val_fold,
+            #     class_weight=model_config['class_weight'],
+            #     epochs=model_config['epochs'],
+            #     patience=model_config['patience'],
+            #     verbose=True
+            # )
+            DEVICE = "cuda:0" if torch.cuda.is_available() else "cpu"
+
+            # clf = HyperTabClassifier(
+            #     0.5, 
+            #     device=DEVICE, 
+            #     test_nodes=10, 
+            #     epochs=100, 
+            #     hidden_dims=10,
+            #     batch_size = 20,
+            #     verbose=True)
+            clf = TabPFNClassifier(device='cuda',
+                                    # N_ensemble_configurations=10
+                                    )
+            clf.fit(X_resampled, y_resampled)
+            # y_resampled_inp = y_resampled.reshape(-1, 1)
+            # clf.fit(X_resampled, y_resampled)
+
+            val_pred = clf.predict(X_val_scaled_small)
+            # val_proba = clf.predict_proba(X_val_scaled_small)
+            # test_pred_fold = clf.predict(X_test_scaled_small)
+            print(f"Train f1 score: {f1_score(y_resampled, clf.predict(X_resampled), zero_division=0)}")
+            print(f"Val f1 score: {f1_score(y_val_fold, val_pred, zero_division=0)}")
+
+            import pdb; pdb.set_trace()
+
+            
+            # Predict
+            mlp_model.eval()
+            with torch.no_grad():
+                # Check if we're using BCEWithLogitsLoss (sigmoid was removed)
+                using_logits = (model_config['class_weight'] is not None and 
+                                len(model_config['class_weight']) == 2)
                 
-                except Exception as e:
-                    print(f"Exception: {e}")
-                    import pdb; pdb.set_trace()
-                    
-                    continue
-        
+                # Validation predictions
+                val_outputs = mlp_model(torch.FloatTensor(X_val_scaled_small)).squeeze()
+                if using_logits:
+                    val_proba = torch.sigmoid(val_outputs).numpy()  # Convert logits to probabilities
+                else:
+                    val_proba = val_outputs.numpy()  # Already probabilities
+                val_pred = (val_proba > 0.5).astype(int)
+                
+                # Test predictions
+                test_outputs = mlp_model(torch.FloatTensor(X_test_scaled_small)).squeeze()
+                if using_logits:
+                    test_pred_fold = torch.sigmoid(test_outputs).numpy()  # Convert logits to probabilities
+                else:
+                    test_pred_fold = test_outputs.numpy()  # Already probabilities
+                
+                # Training predictions for evaluation
+                train_outputs = mlp_model(torch.FloatTensor(X_resampled)).squeeze()
+                if using_logits:
+                    train_proba = torch.sigmoid(train_outputs).numpy()  # Convert logits to probabilities
+                else:
+                    train_proba = train_outputs.numpy()  # Already probabilities
+                train_pred = (train_proba > 0.5).astype(int)
+            
+            # Evaluate
+            train_f1 = f1_score(y_resampled, train_pred, zero_division=0)
+            fold_f1 = f1_score(y_val_fold, val_pred, zero_division=0)
+            print(f"Model: {model_name}, Resampling: {resample_name}")
+            print(f"Train F1: {train_f1:.4f}, Val F1: {fold_f1:.4f}")
+            
+            if fold_f1 > fold_best_f1:
+                fold_best_f1 = fold_f1
+                fold_best_pred = val_pred
+                fold_best_proba = val_proba
+                fold_best_test = test_pred_fold
+                best_model_info = (model_name, resample_name)
+            
         # Store best predictions for this fold
         if fold_best_pred is not None:
             oof_preds[val_idx] = fold_best_pred
@@ -734,9 +932,9 @@ if all_results:
     print(f"• Successfully trained zero prediction models for {len(all_results)} targets")
     print(f"• Average zero detection rate (recall): {mean_recall:.1%}")
     print(f"• Class imbalance handled through multiple strategies:")
-    print(f"  - Cost-sensitive learning (class weights)")
-    print(f"  - Resampling techniques (SMOTE, BorderlineSMOTE, etc.)")  
-    print(f"  - Specialized ensemble methods")
+    print(f"  - MLP with cost-sensitive learning (class weights)")
+    print(f"  - Resampling techniques (SMOTETomek)")  
+    print(f"  - Multiple MLP architectures")
     print(f"  - Optimized probability thresholds")
     
     print(f"\n📋 RECOMMENDATIONS FOR PRODUCTION USE:")
