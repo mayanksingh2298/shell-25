@@ -77,34 +77,59 @@ XGB + SVR + CAT + MLP + ind MLP (with mlp bugfix) + PFM -> xxx -> 0.098 clamp ->
 
 XGB + LGB + CAT + MLP + ind MLP (with mlp bugfix) + PFM -> xxx -> 0.095 clamp -> 94.733
 
+XGB + LGB + CAT + MLP + ind MLP (with mlp bugfix) + PFM [20 fold]-> 88.849 -> 0.095 clamp -> gives bad
+
+XGB + LGB + CAT + MLP + ind MLP (with mlp bugfix) + PFM (tgt4 special) -> 
+    no clamp = 88.20249
+    t0
+        0.1 = 88.07
+    t1
+        0.1 = 88.06
+    t2
+        0.1 = 88.16
+    t3 
+        0.1 = 88.24
+    t4 
+        0.1 = 89.45
+    t5 
+        0.1 = 88.09
+    t6
+        0.1 = 88.809
+    t7
+        0.1 = 88.56
+    t8
+        0.1 = 92.83   |  0.095 = 92.84
+    t9
+        0.1 = 88.08
+    t3,4,6,7,8
+        0.095 = 95.14
+
+XGB + LGB + CAT + MLP + ind MLP (with mlp bugfix) + PFM -> t3,4,6,7,8 (0.095 clamp) -> 95.17 (BEST YET)
+
+EXPTS:
+a100: training on best code with 5 folds but using old CVs (non stratified and with val having big nums)
+
 TODOS:
-- dont multiply the fraction to the component maybe for some features?
-
-- autogluon, h2o, flaml
-    - try to use autogluon with mape val metric
-
 - try simple cnn
     - try nn layer and then cnn
     https://medium.com/spikelab/convolutional-neural-networks-on-tabular-datasets-part-1-4abdd67795b6 
 
 - 2 stage NN: feed predictions from stage 1 nn + raw features into another nn
 
-- clamping transformer preds doesn't help. does it mean it predicts small values correctly already?
-
-- why does clamping say 0.05 worsen but clamping 0.1 improve?
-
-- ft engineering for each target better
-    - check logs to see which one is worse
-    - targets hard: 6, 7, 8, 2, 4 (0 indexing)
-    - difficult_targets.md
-    - grid search for ind mlp hyps
+- autogluon, h2o, flaml
+    - try to use autogluon with mape val metric
 
 - check mlp v/s cat preds v/s ensemble preds (to see why clamping is helping so much)
     - Heat map of oof predictions
     - Manually try the best ensemble out of all preds
     - better ensemble techniques
+    - think about clamping only when underconfident!
 
-- feature engineering and hyperparametes for SPECIC TECHs INDIVIDUALLY
+- feature engineering and hyperparametes
+     - check logs to see which one is worse
+        - targets hard: 6, 7, 8, 2, 4 (0 indexing)
+        - difficult_targets.md
+        - grid search for ind mlp hyps
     - ml: 
         - multiply with fracs or not
         - loss weighted or not

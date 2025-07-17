@@ -33,13 +33,13 @@ drop_frac_cols    = False     # drop fraction columns from dataframe
 # ───────── FLAGS ─────────
 use_syn_to_train  = False
 predict_syn       = False
-use_independent_mlp = True
-use_pfn_transformer = False
+use_independent_mlp = False
+use_pfn_transformer = True
 use_xgb           = False      # include XGBoost?
 use_rf            = False      # include Random Forest?
 use_et            = False      # include Extra Trees?
 use_svr           = False      # include SVR?
-N_SPLITS, SEED    = 20, 42
+N_SPLITS, SEED    = 5, 42
 ridge_alpha       = 0.01 if use_xgb and use_rf and use_et and use_svr else 1.0
 if use_pfn_transformer:
     ridge_alpha = 10
@@ -296,6 +296,8 @@ def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
     # df['high_comp3'] = (df['Component3_fraction'] > 0.4).astype(int)
 
     return df
+train_df_orig = train_df.copy()
+test_feats_orig  = test_feats.copy()
 
 if add_physics_feats:
     train_df = add_phys_feats(train_df.copy())
@@ -329,6 +331,7 @@ syn_X = syn_feats[all_cols].to_numpy()
 syn_y = syn_df[blend_cols].to_numpy()
 
 X      = train_df[all_cols].to_numpy()
+X_orig = train_df_orig.to_numpy()
 y      = train_df[blend_cols].to_numpy()
 
 if use_syn_to_train:
@@ -346,6 +349,7 @@ print(f"X shape: {X.shape}")
 print(f"y shape: {y.shape}")
 
 X_test = test_feats[all_cols].to_numpy()
+X_test_orig = test_feats_orig.to_numpy()
 n_tgt   = y.shape[1]
 n_train, n_test = X.shape[0], X_test.shape[0]
 
@@ -398,6 +402,8 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
     #     continue
     
     X_tr, X_val = X[tr_idx], X[val_idx]
+    X_tr_orig, X_val_orig = X_orig[tr_idx], X_orig[val_idx]
+    
     y_tr, y_val = y[tr_idx], y[val_idx]
 
     
@@ -681,12 +687,19 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
             print()
             print(f"CALCULATING MAPE AGAIN ind mlp: {mean_absolute_percentage_error(y_val[:, t], oof_mlp_ind[val_idx, t]):.4f}")
         if use_pfn_transformer:
-            X_tr_pfn = X_tr[:,:index_original]
-            X_val_pfn = X_val[:,:index_original]
+            if t==-1: # never
+                X_tr_pfn = X_tr_orig[:,:index_original]
+                X_val_pfn = X_val_orig[:,:index_original]
+            else:
+                X_tr_pfn = X_tr[:,:index_original]
+                X_val_pfn = X_val[:,:index_original]
             model = TabPFNRegressor(random_state=SEED,)
             model.fit(X_tr_pfn, y_tr[:, t])
             oof_pfn[val_idx, t] = model.predict(X_val_pfn)
-            test_pfn[:, t]     += model.predict(X_test[:,:index_original]) / N_SPLITS
+            if t==-1: # never
+                test_pfn[:, t]     += model.predict(X_test_orig[:,:index_original]) / N_SPLITS
+            else:
+                test_pfn[:, t]     += model.predict(X_test[:,:index_original]) / N_SPLITS
             # syn_pfn[:, t]     += model.predict(syn_X) / N_SPLITS
             print(f"CALCULATING MAPE AGAIN PFN: {mean_absolute_percentage_error(y_val[:, t], oof_pfn[val_idx, t]):.4f}")
             # import pdb;pdb.set_trace()
