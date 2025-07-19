@@ -12,10 +12,27 @@ warnings.filterwarnings('ignore')
 # ═══════════════════════════════════════════════════════════════════════════
 
 # Ridge regression alpha parameter
-RIDGE_ALPHA = 8
+RIDGE_ALPHA = 15
+# 8 94.87
+# 14 94.49
+# 15 95.23
+# 16 95.22
+# 17 95.20
+# 20 95.16
+# 30 90.xx
+# 50 94.93
+# 75 94.99
+# 100 94.91
+
+# 93.97043
+
+
+# using 15 now
+
 
 # Available model predictions
-AVAILABLE_MODELS = ['xgb', 'lgb', 'cat', 'mlp', 'mlp_ind', 'pfn']
+# AVAILABLE_MODELS = ['xgb', 'lgb', 'cat', 'mlp', 'mlp_ind', 'pfn']
+AVAILABLE_MODELS = ['cat', 'mlp', 'mlp_ind', 'pfn']
 
 # Blend property columns
 BLEND_COLS = [f"BlendProperty{i}" for i in range(1, 11)]

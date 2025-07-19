@@ -15,11 +15,14 @@ from catboost import CatBoostRegressor
 from tqdm import tqdm
 from scipy.optimize import minimize
 import torch
-from tabpfn import TabPFNRegressor
 from utils import train_custom_mlp, optimize_predictions_for_mape, weighted_mse_objective, mse_objective
 # Set torch to use single thread to avoid segmentation faults
 SYNTHETIC_PATH = "synthetic_blends.csv"
 torch.set_num_threads(1)
+import os
+os.system("mkdir -p subs")
+os.system("mkdir -p subs/oof")
+os.system("mkdir -p subs/test")
 
 use_svr           = False      # include SVR?
 use_et            = False      # include Extra Trees?
@@ -31,14 +34,15 @@ add_physics_feats = True      # weighted-mean/var + spread features
 drop_frac_cols    = False     # drop fraction columns from dataframe
 use_syn_to_train  = False
 predict_syn       = False
+use_autogluon     = False
 
 # ───────── FLAGS ─────────
-is_mlp_enabled    = True      # include MLP branch?
-use_lgbm          = True      # include LightGBM?
+is_mlp_enabled    = False      # include MLP branch?
+use_lgbm          = False      # include LightGBM?
 use_cat           = True      # include CatBoost?
-use_independent_mlp = True
-use_pfn_transformer = True
-use_xgb           = True      # include XGBoost?
+use_independent_mlp = False
+use_pfn_transformer = False
+use_xgb           = False      # include XGBoost?
 
 N_SPLITS, SEED    = 5, 42
 ridge_alpha       = 0.01 if use_xgb and use_rf and use_et and use_svr else 1.0
@@ -395,6 +399,10 @@ if use_independent_mlp:
     oof_mlp_ind = np.zeros((n_train, n_tgt))
     test_mlp_ind = np.zeros((n_test,  n_tgt))
     syn_mlp_ind = np.zeros((syn_X.shape[0], n_tgt))
+if use_autogluon:
+    oof_autogluon = np.zeros((n_train, n_tgt))
+    test_autogluon = np.zeros((n_test,  n_tgt))
+    syn_autogluon = np.zeros((syn_X.shape[0], n_tgt))
 
 # ───────── CV LOOP ─────────
 for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
@@ -427,7 +435,7 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
         
         
         # 6, 7, 8, 2, 4
-        # if t not in [2, ]:
+        # if t not in [8, ]:
         #     continue
 
         
@@ -695,6 +703,7 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
             else:
                 X_tr_pfn = X_tr[:,:index_original]
                 X_val_pfn = X_val[:,:index_original]
+            from tabpfn import TabPFNRegressor
             model = TabPFNRegressor(random_state=SEED,)
             model.fit(X_tr_pfn, y_tr[:, t])
             oof_pfn[val_idx, t] = model.predict(X_val_pfn)
@@ -704,6 +713,66 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
                 test_pfn[:, t]     += model.predict(X_test[:,:index_original]) / N_SPLITS
             # syn_pfn[:, t]     += model.predict(syn_X) / N_SPLITS
             print(f"CALCULATING MAPE AGAIN PFN: {mean_absolute_percentage_error(y_val[:, t], oof_pfn[val_idx, t]):.4f}")
+            # import pdb;pdb.set_trace()
+        if use_autogluon:
+            time_to_run = 300
+            # time_to_run = 10
+            if t in [6,7,8,2,4]:
+                time_to_run = 3600
+                # time_to_run = 10
+
+            X_tr_autogluon = X_tr[:,:index_original]
+            X_val_autogluon = X_val[:,:index_original]
+            X_test_autogluon = X_test[:,:index_original]
+            y_tr_autogluon = y_tr[:, t]
+            y_val_autogluon = y_val[:, t]
+
+            train_df_target = pd.DataFrame(X_tr_autogluon)
+            val_df_target = pd.DataFrame(X_val_autogluon)
+            test_df_target = pd.DataFrame(X_test_autogluon)
+
+            # # Add target column
+            train_df_target['target'] = y_tr_autogluon
+            val_df_target['target'] = y_val_autogluon
+            val_df_without_target = val_df_target.drop(columns=['target'])
+            from autogluon.tabular import TabularDataset, TabularPredictor
+            from autogluon.core.metrics import Scorer, make_scorer
+            mape_scorer = make_scorer(
+                "mape", 
+                mean_absolute_percentage_error,
+                optimum=0,
+                greater_is_better=False,
+                needs_proba=False,
+                needs_pred=True,
+                needs_quantile=False,
+                needs_class=False,
+                needs_threshold=False,
+                needs_pos_label=False,
+            )
+
+            
+            # # Convert to TabularDataset for AutoGluon
+            train_data = TabularDataset(train_df_target)
+            val_data = TabularDataset(val_df_target)
+            test_data = TabularDataset(test_df_target)
+            
+            predictor = TabularPredictor(   
+                label='target',
+                eval_metric=mape_scorer,
+                # eval_metric="mean_absolute_percentage_error",
+                verbosity=0
+            ).fit(
+                train_data=train_data,
+                tuning_data=val_data,
+                presets="best_quality",
+                use_bag_holdout=True,
+                # time_limit = 60
+                time_limit = time_to_run
+            )
+            preds = predictor.predict(val_df_without_target)
+            oof_autogluon[val_idx, t] = preds.to_numpy()
+            test_autogluon[:, t] += predictor.predict(test_df_target).to_numpy() / N_SPLITS
+            print(f"CALCULATING MAPE AGAIN AUTOGLUON: {mean_absolute_percentage_error(y_val[:, t], oof_autogluon[val_idx, t]):.4f}")
             # import pdb;pdb.set_trace()
 
     # single MLP per fold with custom loss (weighted MSE or standard MSE)
@@ -733,6 +802,8 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
         print(f"Fold {fold} ind MLP MAPE: {mean_absolute_percentage_error(y_val, oof_mlp_ind[val_idx, :]):.4f}")
     if use_pfn_transformer:
         print(f"Fold {fold} PFN MAPE: {mean_absolute_percentage_error(y_val, oof_pfn[val_idx, :]):.4f}")
+    if use_autogluon:
+        print(f"Fold {fold} AUTOGLUON MAPE: {mean_absolute_percentage_error(y_val, oof_autogluon[val_idx, :]):.4f}")
     if use_xgb:
         print(f"Fold {fold} XGB MAPE: {mean_absolute_percentage_error(y_val, oof_xgb[val_idx, :]):.4f}")
     if use_lgbm:
@@ -766,6 +837,8 @@ if use_independent_mlp:
     print(" ind MLP :", mean_absolute_percentage_error(y, oof_mlp_ind))
 if use_pfn_transformer:
     print(" PFN :", mean_absolute_percentage_error(y, oof_pfn))
+if use_autogluon:
+    print(" AUTOGLUON :", mean_absolute_percentage_error(y, oof_autogluon))
 
 # ───────── STACKING ─────────
 final_pred = np.zeros((n_test, n_tgt))
@@ -803,6 +876,9 @@ for t in range(n_tgt):
     if use_pfn_transformer:
         data[f"oof_pfn_{t}"] = oof_pfn[:, t]
         data[f"test_pfn_{t}"] = test_pfn[:, t]
+    if use_autogluon:
+        data[f"oof_autogluon_{t}"] = oof_autogluon[:, t]
+        data[f"test_autogluon_{t}"] = test_autogluon[:, t]
     pickle.dump(data, open("data.pkl", "wb"))
 
 # cat_data = pickle.load(open("data_good_cat.pkl", "rb"))
@@ -853,7 +929,10 @@ for t in range(n_tgt):
         features_train.append(oof_pfn[:, t])
         features_test.append(test_pfn[:, t])
         features_syn.append(syn_pfn[:, t])
-
+    if use_autogluon:
+        features_train.append(oof_autogluon[:, t])
+        features_test.append(test_autogluon[:, t])
+        features_syn.append(syn_autogluon[:, t])
     meta_train = np.column_stack(features_train)
     meta_test  = np.column_stack(features_test)
     meta_syn   = np.column_stack(features_syn)
@@ -955,7 +1034,7 @@ if use_cat:
                 columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
                 ).to_csv(fname, index=False)
     fname = "subs/test/cat.csv"
-    pd.DataFrame(test_xgb,
+    pd.DataFrame(test_cat,
                 columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
                 ).assign(ID=test_ids).to_csv(fname, index=False)
 if use_rf:
@@ -964,7 +1043,7 @@ if use_rf:
                 columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
                 ).to_csv(fname, index=False)
     fname = "subs/test/rf.csv"
-    pd.DataFrame(test_xgb,
+    pd.DataFrame(test_rf,
                 columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
                 ).assign(ID=test_ids).to_csv(fname, index=False)
 if use_et:
@@ -973,7 +1052,7 @@ if use_et:
                 columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
                 ).to_csv(fname, index=False)
     fname = "subs/test/et.csv"
-    pd.DataFrame(test_xgb,
+    pd.DataFrame(test_et,
                 columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
                 ).assign(ID=test_ids).to_csv(fname, index=False)
 if use_svr:
@@ -1011,5 +1090,14 @@ if use_pfn_transformer:
                 ).to_csv(fname, index=False)
     fname = "subs/test/pfn.csv"
     pd.DataFrame(test_pfn,
+                columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
+                ).assign(ID=test_ids).to_csv(fname, index=False)
+if use_autogluon:
+    fname = "subs/oof/autogluon.csv"
+    pd.DataFrame(oof_autogluon,
+                columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
+                ).to_csv(fname, index=False)
+    fname = "subs/test/autogluon.csv"
+    pd.DataFrame(test_autogluon,
                 columns=[f"BlendProperty{i}" for i in range(1, n_tgt+1)]
                 ).assign(ID=test_ids).to_csv(fname, index=False)

@@ -31,9 +31,20 @@ from tabpfn.config import ModelInterfaceConfig
 from tabpfn.model.config import ModelConfig
 from tabpfn_extensions.post_hoc_ensembles.sklearn_interface import AutoTabPFNRegressor
 # from hypertab import HyperTabClassifier
-# from autogluon.tabular import TabularDataset, TabularPredictor
-# from autogluon.core.metrics import Scorer, make_scorer
-# mape_scorer = make_scorer("mape", mean_absolute_percentage_error)
+from autogluon.tabular import TabularDataset, TabularPredictor
+from autogluon.core.metrics import Scorer, make_scorer
+mape_scorer = make_scorer(
+    "mape", 
+    mean_absolute_percentage_error,
+    optimum=0,
+    greater_is_better=False,
+    needs_proba=False,
+    needs_pred=True,
+    needs_quantile=False,
+    needs_class=False,
+    needs_threshold=False,
+    needs_pos_label=False,
+)
 
 class MAPEMetric(Metric):
     """
@@ -575,6 +586,7 @@ for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X, y, train_df), desc=
     y_train_fold, y_val_fold = y[train_idx], y[val_idx]
     
     for target in [6,7,8,2,4]:
+    # for target in [0,1,3,5,9]:
         y_train_fold_target = y_train_fold[:,target].reshape(-1, 1)
         y_val_fold_target = y_val_fold[:,target].reshape(-1, 1)
         
@@ -602,29 +614,54 @@ for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X, y, train_df), desc=
         # val_df_target = pd.DataFrame(X_val_scaled)
         # test_df_target = pd.DataFrame(X_test_scaled)
         
-        # # Add target column
+        # # # Add target column
         # train_df_target['target'] = y_train_fold_target
         # val_df_target['target'] = y_val_fold_target
         # val_df_without_target = val_df_target.drop(columns=['target'])
         
-        # # Convert to TabularDataset for AutoGluon
+        # # # Convert to TabularDataset for AutoGluon
         # train_data = TabularDataset(train_df_target)
         # val_data = TabularDataset(val_df_target)
         # test_data = TabularDataset(test_df_target)
         
-        # predictor = TabularPredictor(
+        # predictor = TabularPredictor(   
         #     label='target',
         #     eval_metric=mape_scorer,
+        #     # eval_metric="mean_absolute_percentage_error",
         #     verbosity=3
         # ).fit(
         #     train_data=train_data,
         #     tuning_data=val_data,
+        #     presets="best_quality",
+        #     use_bag_holdout=True,
+        #     # time_limit = 60
+        #     time_limit = 300
         # )
         # preds = predictor.predict(val_df_without_target)
 
+       
+        from flaml import AutoML
+        automl = AutoML()
+        automl.fit(
+            X_train_scaled, 
+            y_train_fold_target, 
+            task="regression", 
+            time_budget=180,
+            X_val=X_val_scaled,
+            y_val=y_val_fold_target,
+            metric="mape",
+        )
+        # Save the model
+        # with open("automl.pkl", "wb") as f:
+        #     pickle.dump(automl, f, pickle.HIGHEST_PROTOCOL)
+
+        # At prediction time
+        # with open("automl.pkl", "rb") as pi
+        preds = automl.predict(X_val_scaled)
 
 
-        model = create_ft_transformer(n_features, n_targets,)
+
+        # model = create_ft_transformer(n_features, n_targets,)
         # print(f"  Model parameters: {sum(p.numel() for p in model.parameters()):,}")
         
         # Train model
@@ -632,13 +669,16 @@ for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X, y, train_df), desc=
     
         # model: HyperTabClassifier
         # # model.fit(X_train_scaled, y_train_fold, eval_set=[(X_val_scaled, y_val_fold)], eval_metric=['mae', MAPEMetric], max_epochs=10000, patience=1000,
-        model.fit(X_train_scaled, y_train_fold_target,)
+        # model.fit(X_train_scaled, y_train_fold_target,)
         # # import pdb; pdb.set_trace()
         # # preds = model.predict(X_val_scaled).numpy()
-        preds = model.predict(X_val_scaled)
+        # preds = model.predict(X_val_scaled)
         # val_score = mean_absolute_percentage_error(y_val_fold_target.squeeze(), preds.to_numpy())
         val_score = mean_absolute_percentage_error(y_val_fold_target.squeeze(), preds)
         print(f"Val score for target {target}: ", val_score)
+        # f = open("debug_easy.txt", "a")
+        # f.write(f"Val score for fold {fold} target {target}: {val_score}\n")
+        # f.close()
         import pdb;pdb.set_trace()
     continue
 import pdb;pdb.set_trace()

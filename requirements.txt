@@ -30,3 +30,4 @@ tabpfn
 tabpfn-extensions[all]
 hypertab
 autogluon
+flaml
