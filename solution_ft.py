@@ -106,6 +106,9 @@ add_physics_feats = True
 remove_anomalies = False
 drop_frac_cols = False
 
+# 2-stage training configuration
+drop_stage1_same_target = False  # Set to True to exclude Stage 1 prediction of current target in Stage 2
+
 print("="*80)
 print("FT TRANSFORMER SOLUTION FOR BLEND PROPERTY PREDICTION")
 print("="*80)
@@ -196,7 +199,7 @@ def create_ft_transformer(n_features, n_targets):
     # tabpfn_config = ModelInterfaceConfig()
     # # tabpfn_config.POLYNOMIAL_FEATURES = "all"
     # # model_config = ModelConfig(emsize=100)
-    # model = TabPFNRegressor(random_state=42, )
+    model = TabPFNRegressor(random_state=42, )
     
     
     
@@ -209,13 +212,13 @@ def create_ft_transformer(n_features, n_targets):
     #     # n_jobs=1,
     #     # n_jobs_inference=1,
     # )
-    from tabpfn_extensions.hpo import TunedTabPFNRegressor
-    model = TunedTabPFNRegressor(
-        random_state=42,
-        # ignore_pretraining_limits=True,
-        # n_jobs=1,
-        # n_jobs_inference=1,
-    )
+    # from tabpfn_extensions.hpo import TunedTabPFNRegressor
+    # model = TunedTabPFNRegressor(
+    #     random_state=42,
+    #     # ignore_pretraining_limits=True,
+    #     # n_jobs=1,
+    #     # n_jobs_inference=1,
+    # )
     
     return model
 
@@ -319,9 +322,9 @@ def add_phys_feats(df: pd.DataFrame) -> pd.DataFrame:
     wlse = np.log(np.sum(F * np.exp(P), axis=1) + epsilon)
     wrms = np.sqrt(wssquares)
 
-    # df[[f"wmean_prop{i+1}" for i in range(10)]] = wmean
-    # df[[f"wssquares_prop{i+1}" for i in range(10)]] = wssquares
-    # df[[f"wvar_prop{i+1}" for i in range(10)]] = wvar
+    df[[f"wmean_prop{i+1}" for i in range(10)]] = wmean
+    df[[f"wssquares_prop{i+1}" for i in range(10)]] = wssquares
+    df[[f"wvar_prop{i+1}" for i in range(10)]] = wvar
 
     # Replace original component properties with fraction-weighted scores
     for c in range(1, 6):
@@ -479,6 +482,7 @@ print("-" * 50)
 # Load data
 train_df = pd.read_csv("train.csv")
 test_df = pd.read_csv("test.csv")
+train_df_original = train_df.copy()
 
 print(f"Train shape: {train_df.shape}")
 print(f"Test shape: {test_df.shape}")
@@ -486,6 +490,7 @@ print(f"Test shape: {test_df.shape}")
 # Extract test IDs
 test_ids = test_df.pop("ID").values
 test_feats = test_df.copy()
+test_feats_original = test_feats.copy()
 
 # Add physics features
 if add_physics_feats:
@@ -496,7 +501,7 @@ if add_physics_feats:
 # Define columns
 feature_cols = [col for col in train_df.columns if not col.startswith("BlendProperty")]
 blend_cols = [col for col in train_df.columns if col.startswith("BlendProperty")]
-
+feature_cols_og = [col for col in train_df_original.columns if not col.startswith("BlendProperty")]
 # Remove fraction columns if specified
 if drop_frac_cols:
     frac_cols = [col for col in feature_cols if col.endswith("_fraction")]
@@ -505,11 +510,15 @@ if drop_frac_cols:
 
 print(f"Features: {len(feature_cols)}")
 print(f"Targets: {len(blend_cols)}")
-
+index_original = 55
 # Extract matrices
 X = train_df[feature_cols].values.astype(np.float32)
+X_org = train_df_original[feature_cols_og].values.astype(np.float32)
+
 y = train_df[blend_cols].values.astype(np.float32)
 X_test = test_feats[feature_cols].values.astype(np.float32)
+
+X_test_org = test_feats_original[feature_cols_og].values.astype(np.float32)
 
 print(f"X shape: {X.shape}")
 print(f"y shape: {y.shape}")
@@ -522,7 +531,7 @@ n_targets = y.shape[1]
 # CROSS-VALIDATION TRAINING
 # ═══════════════════════════════════════════════════════════════════════════
 
-print(f"\n2. TRAINING FT TRANSFORMER WITH {N_SPLITS}-FOLD CV...")
+print(f"\n2. TRAINING FT TRANSFORMER WITH {N_SPLITS}-FOLD CV (2-STAGE)...")
 print("-" * 50)
 
 # Initialize arrays for OOF predictions and test predictions
@@ -574,153 +583,177 @@ class DistributionAwareCV:
                 train_idx_full = np.concatenate([force_train_indices, candidate_indices[train_idx]])
                 val_idx_full = candidate_indices[val_idx]
                 yield np.sort(train_idx_full), np.sort(val_idx_full)
+
 kf = DistributionAwareCV(n_splits=N_SPLITS, test_data=X_test, stratify_col='Component5_fraction', random_state=SEED)
 
 fold_results = []
 
-for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X, y, train_df), desc="Cross-Validation")):
+for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X, y, train_df), desc="Cross-Validation", total=N_SPLITS)):
+# for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X), desc="Cross-Validation")):
     print(f"\n🔄 Fold {fold + 1}/{N_SPLITS}")
     
     # Split data
     X_train_fold, X_val_fold = X[train_idx], X[val_idx]
     y_train_fold, y_val_fold = y[train_idx], y[val_idx]
-    
-    for target in [6,7,8,2,4]:
-    # for target in [0,1,3,5,9]:
-        y_train_fold_target = y_train_fold[:,target].reshape(-1, 1)
-        y_val_fold_target = y_val_fold[:,target].reshape(-1, 1)
-        
-        # Scale features
-        # scaler = StandardScaler()
-        # X_train_scaled = scaler.fit_transform(X_train_fold)
-        # X_val_scaled = scaler.transform(X_val_fold)
-        # X_test_scaled = scaler.transform(X_test)
-        X_train_scaled = X_train_fold
-        X_val_scaled = X_val_fold
-        X_test_scaled = X_test
-        
-        
-        # Create data loaders
-        train_dataset = TensorDataset(torch.FloatTensor(X_train_scaled), torch.FloatTensor(y_train_fold_target))
-        val_dataset = TensorDataset(torch.FloatTensor(X_val_scaled), torch.FloatTensor(y_val_fold_target))
-        
-        train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True)
-        val_loader = DataLoader(val_dataset, batch_size=BATCH_SIZE, shuffle=False)
-        
-        # Create and train model
-        # Create pandas DataFrames for AutoGluon
-        # Convert numpy arrays to pandas DataFrames
-        # train_df_target = pd.DataFrame(X_train_scaled)
-        # val_df_target = pd.DataFrame(X_val_scaled)
-        # test_df_target = pd.DataFrame(X_test_scaled)
-        
-        # # # Add target column
-        # train_df_target['target'] = y_train_fold_target
-        # val_df_target['target'] = y_val_fold_target
-        # val_df_without_target = val_df_target.drop(columns=['target'])
-        
-        # # # Convert to TabularDataset for AutoGluon
-        # train_data = TabularDataset(train_df_target)
-        # val_data = TabularDataset(val_df_target)
-        # test_data = TabularDataset(test_df_target)
-        
-        # predictor = TabularPredictor(   
-        #     label='target',
-        #     eval_metric=mape_scorer,
-        #     # eval_metric="mean_absolute_percentage_error",
-        #     verbosity=3
-        # ).fit(
-        #     train_data=train_data,
-        #     tuning_data=val_data,
-        #     presets="best_quality",
-        #     use_bag_holdout=True,
-        #     # time_limit = 60
-        #     time_limit = 300
-        # )
-        # preds = predictor.predict(val_df_without_target)
 
-       
-        from flaml import AutoML
-        automl = AutoML()
-        automl.fit(
-            X_train_scaled, 
-            y_train_fold_target, 
-            task="regression", 
-            time_budget=180,
-            X_val=X_val_scaled,
-            y_val=y_val_fold_target,
-            metric="mape",
-        )
-        # Save the model
-        # with open("automl.pkl", "wb") as f:
-        #     pickle.dump(automl, f, pickle.HIGHEST_PROTOCOL)
-
-        # At prediction time
-        # with open("automl.pkl", "rb") as pi
-        preds = automl.predict(X_val_scaled)
-
-
-
-        # model = create_ft_transformer(n_features, n_targets,)
-        # print(f"  Model parameters: {sum(p.numel() for p in model.parameters()):,}")
-        
-        # Train model
-        # model, train_losses, val_losses = train_ft_transformer(model, train_loader, val_loader)
+    X_train_og_fold, X_val_og_fold = X_org[train_idx], X_org[val_idx]
     
-        # model: HyperTabClassifier
-        # # model.fit(X_train_scaled, y_train_fold, eval_set=[(X_val_scaled, y_val_fold)], eval_metric=['mae', MAPEMetric], max_epochs=10000, patience=1000,
-        # model.fit(X_train_scaled, y_train_fold_target,)
-        # # import pdb; pdb.set_trace()
-        # # preds = model.predict(X_val_scaled).numpy()
-        # preds = model.predict(X_val_scaled)
-        # val_score = mean_absolute_percentage_error(y_val_fold_target.squeeze(), preds.to_numpy())
-        val_score = mean_absolute_percentage_error(y_val_fold_target.squeeze(), preds)
-        print(f"Val score for target {target}: ", val_score)
-        # f = open("debug_easy.txt", "a")
-        # f.write(f"Val score for fold {fold} target {target}: {val_score}\n")
-        # f.close()
-        import pdb;pdb.set_trace()
-    continue
-import pdb;pdb.set_trace()
-        
-        # Make predictions
-    # model.eval()
-    # with torch.no_grad():
-    #     # Validation predictions
-    #     val_dataset_pred = TensorDataset(torch.FloatTensor(X_val_scaled))
-    #     val_loader_pred = DataLoader(val_dataset_pred, batch_size=BATCH_SIZE, shuffle=False)
-        
-    #     val_preds = []
-    #     for batch_x, in val_loader_pred:
-    #         batch_x = batch_x.to(DEVICE)
-    #         outputs = model(np.array([]), batch_x)
-    #         val_preds.append(outputs.cpu().numpy())
-        
-    #     val_preds = np.vstack(val_preds)
-    #     oof_preds[val_idx] = val_preds
-        
-    #     # Test predictions
-    #     test_dataset_pred = TensorDataset(torch.FloatTensor(X_test_scaled))
-    #     test_loader_pred = DataLoader(test_dataset_pred, batch_size=BATCH_SIZE, shuffle=False)
-        
-    #     test_preds_fold = []
-    #     for batch_x, in test_loader_pred:
-    #         batch_x = batch_x.to(DEVICE)
-    #         outputs = model(np.array([]), batch_x)
-    #         test_preds_fold.append(outputs.cpu().numpy())
-        
-    #     test_preds_fold = np.vstack(test_preds_fold)
-    #     test_preds += test_preds_fold / N_SPLITS
+    # ========================================
+    # STAGE 1: Train models for each target
+    # ========================================
+    print(f"  📊 Stage 1: Training individual target models...")
     
-    # # Calculate fold MAPE
-    # fold_mape = mean_absolute_percentage_error(y_val_fold.flatten(), val_preds.flatten())
-    # fold_results.append(fold_mape)
+    # Arrays to store Stage 1 predictions
+    stage1_train_preds = np.zeros((X_train_fold.shape[0], n_targets))
+    stage1_val_preds = np.zeros((X_val_fold.shape[0], n_targets))
+    stage1_test_preds = np.zeros((X_test.shape[0], n_targets))
     
-    # print(f"  Fold {fold + 1} MAPE: {fold_mape:.6f}")
+    for target in range(n_targets):
+        print(f"    Target {target + 1}/{n_targets}")
+        
+        # Prepare target data
+        y_train_fold_target = y_train_fold[:, target].reshape(-1, 1)
+        y_val_fold_target = y_val_fold[:, target].reshape(-1, 1)
+        
+        # Stage 1 model training
+        stage1_model = create_ft_transformer(n_features, 1)
+
+        if target == 4:
+            stage1_model.fit(X_train_og_fold, y_train_fold_target)
+            # Stage 1 predictions
+            stage1_train_preds[:, target] = stage1_model.predict(X_train_og_fold).flatten()
+            stage1_val_preds[:, target] = stage1_model.predict(X_val_og_fold).flatten()
+            stage1_test_preds[:, target] = stage1_model.predict(X_test_org).flatten()
+        elif target in [0,1,3,5,9]:
+            stage1_model.fit(X_train_fold, y_train_fold_target)
+            # Stage 1 predictions
+            stage1_train_preds[:, target] = stage1_model.predict(X_train_fold).flatten()
+            stage1_val_preds[:, target] = stage1_model.predict(X_val_fold).flatten()
+            stage1_test_preds[:, target] = stage1_model.predict(X_test).flatten()
+        else:
+            stage1_model.fit(X_train_fold[:,:index_original], y_train_fold_target)
+            # Stage 1 predictions
+            stage1_train_preds[:, target] = stage1_model.predict(X_train_fold[:,:index_original]).flatten()
+            stage1_val_preds[:, target] = stage1_model.predict(X_val_fold[:,:index_original]).flatten()
+            stage1_test_preds[:, target] = stage1_model.predict(X_test[:,:index_original]).flatten()
+
+        # if target != 4:
+        #     stage1_model.fit(X_train_fold, y_train_fold_target)
+        #     # Stage 1 predictions
+        #     stage1_train_preds[:, target] = stage1_model.predict(X_train_fold).flatten()
+        #     stage1_val_preds[:, target] = stage1_model.predict(X_val_fold).flatten()
+        #     stage1_test_preds[:, target] = stage1_model.predict(X_test).flatten()
+        # else:
+        #     stage1_model.fit(X_train_og_fold, y_train_fold_target)
+        #     # Stage 1 predictions
+        #     stage1_train_preds[:, target] = stage1_model.predict(X_train_og_fold).flatten()
+        #     stage1_val_preds[:, target] = stage1_model.predict(X_val_og_fold).flatten()
+        #     stage1_test_preds[:, target] = stage1_model.predict(X_test_org).flatten()
+        
+        # Calculate Stage 1 validation score
+        stage1_val_score = mean_absolute_percentage_error(y_val_fold_target.squeeze(), stage1_val_preds[:, target])
+        print(f"      Stage 1 Val MAPE: {stage1_val_score:.6f}")
     
-    # # Clean up GPU memory
-    # del model
-    # torch.cuda.empty_cache() if torch.cuda.is_available() else None
+    # ========================================
+    # STAGE 2: Train models with Stage 1 predictions as features
+    # ========================================
+    print(f"  🚀 Stage 2: Training models with Stage 1 predictions...")
+    
+    # Create Stage 2 features: original features + Stage 1 predictions
+    X_train_stage2 = np.concatenate([X_train_fold, stage1_train_preds], axis=1)
+    X_val_stage2 = np.concatenate([X_val_fold, stage1_val_preds], axis=1)
+    X_test_stage2 = np.concatenate([X_test, stage1_test_preds], axis=1)
+
+    X_train_stage2_not_extra_cols = np.concatenate([X_train_fold[:,:index_original], stage1_train_preds], axis=1)
+    X_val_stage2_not_extra_cols = np.concatenate([X_val_fold[:,:index_original], stage1_val_preds], axis=1)
+    X_test_stage2_not_extra_cols = np.concatenate([X_test[:,:index_original], stage1_test_preds], axis=1)
+
+    X_train_stage2_og = np.concatenate([X_train_og_fold, stage1_train_preds], axis=1)
+    X_val_stage2_og = np.concatenate([X_val_og_fold, stage1_val_preds], axis=1)
+    X_test_stage2_og = np.concatenate([X_test_org, stage1_test_preds], axis=1)
+
+    # X_train_stage2 = np.concatenate([stage1_train_preds], axis=1)
+    # X_val_stage2 = np.concatenate([stage1_val_preds], axis=1)
+    # X_test_stage2 = np.concatenate([stage1_test_preds], axis=1)
+    
+    n_features_stage2 = X_train_stage2.shape[1]
+    print(f"    Stage 2 features: {n_features} (original) + {n_targets} (Stage 1 preds) = {n_features_stage2}")
+    
+    # Train Stage 2 models for each target
+    for target in range(n_targets):
+        print(f"    Target {target + 1}/{n_targets}")
+        
+        # Prepare target data
+        y_train_fold_target = y_train_fold[:, target].reshape(-1, 1)
+        y_val_fold_target = y_val_fold[:, target].reshape(-1, 1)
+        
+        # Create Stage 2 features for this target
+        if drop_stage1_same_target:
+            raise Exception("not coming here")
+            # Exclude Stage 1 prediction of current target
+            stage1_train_preds_other = np.delete(stage1_train_preds, target, axis=1)
+            stage1_val_preds_other = np.delete(stage1_val_preds, target, axis=1)
+            stage1_test_preds_other = np.delete(stage1_test_preds, target, axis=1)
+            
+            X_train_stage2_target = np.concatenate([X_train_fold, stage1_train_preds_other], axis=1)
+            X_val_stage2_target = np.concatenate([X_val_fold, stage1_val_preds_other], axis=1)
+            X_test_stage2_target = np.concatenate([X_test, stage1_test_preds_other], axis=1)
+            
+            n_features_stage2_target = X_train_stage2_target.shape[1]
+            print(f"      Stage 2 features: {n_features} (original) + {n_targets-1} (other Stage 1 preds) = {n_features_stage2_target}")
+        else:
+            n_features_stage2_target = n_features_stage2
+
+            # Include all Stage 1 predictions
+            if target==4:
+                X_train_stage2_target = X_train_stage2_og
+                X_val_stage2_target = X_val_stage2_og
+                X_test_stage2_target = X_test_stage2_og
+            elif target in [0,1,3,5,9]:
+                X_train_stage2_target = X_train_stage2
+                X_val_stage2_target = X_val_stage2
+                X_test_stage2_target = X_test_stage2
+            else:
+                X_train_stage2_target = X_train_stage2_not_extra_cols
+                X_val_stage2_target = X_val_stage2_not_extra_cols
+                X_test_stage2_target = X_test_stage2_not_extra_cols
+
+
+            # if target!=4:
+            #     X_train_stage2_target = X_train_stage2
+            #     X_val_stage2_target = X_val_stage2
+            #     X_test_stage2_target = X_test_stage2
+            # else:
+            #     X_train_stage2_target = X_train_stage2_og
+            #     X_val_stage2_target = X_val_stage2_og
+            #     X_test_stage2_target = X_test_stage2_og
+            print(f"      Stage 2 features: {n_features} (original) + {n_targets} (all Stage 1 preds) = {n_features_stage2_target}")
+        
+        # Stage 2 model training
+        stage2_model = create_ft_transformer(n_features_stage2_target, 1)
+        stage2_model.fit(X_train_stage2_target, y_train_fold_target)
+        
+        # Stage 2 predictions
+        stage2_val_preds = stage2_model.predict(X_val_stage2_target).flatten()
+        stage2_test_preds = stage2_model.predict(X_test_stage2_target).flatten()
+        
+        # Store predictions
+        oof_preds[val_idx, target] = stage2_val_preds
+        test_preds[:, target] += stage2_test_preds / N_SPLITS
+        
+        # Calculate Stage 2 validation score
+        stage2_val_score = mean_absolute_percentage_error(y_val_fold_target.squeeze(), stage2_val_preds)
+        print(f"      Stage 2 Val MAPE: {stage2_val_score:.6f}")
+    
+    # Calculate fold MAPE for all targets
+    fold_mape = mean_absolute_percentage_error(y_val_fold.flatten(), oof_preds[val_idx].flatten())
+    fold_results.append(fold_mape)
+    
+    print(f"  Fold {fold + 1} Overall MAPE: {fold_mape:.6f}")
+    
+    # Clean up memory
+    del stage1_train_preds, stage1_val_preds, stage1_test_preds
+    del X_train_stage2, X_val_stage2, X_test_stage2
 
 # ═══════════════════════════════════════════════════════════════════════════
 # RESULTS AND SUBMISSION
@@ -788,15 +821,20 @@ except Exception as e:
 print(f"\n6. SUMMARY...")
 print("="*80)
 
-print(f"🎯 FT Transformer Training Complete!")
+print(f"🎯 2-Stage FT Transformer Training Complete!")
 print(f"📊 Cross-validation MAPE: {cv_mape:.6f} ± {cv_std:.6f}")
-print(f"🔧 Model: {'Official RTDL' if HAS_RTDL else 'Custom'} FT Transformer")
-print(f"⚙️  Parameters: {D_TOKEN} tokens, {N_BLOCKS} blocks")
+print(f"🔧 Model: TabPFN (both stages)")
+print(f"⚙️  Stage 1: {n_features} features")
+if drop_stage1_same_target:
+    print(f"⚙️  Stage 2: {n_features} + {n_targets-1} features (original + other Stage 1 predictions)")
+else:
+    print(f"⚙️  Stage 2: {n_features} + {n_targets} features (original + all Stage 1 predictions)")
+print(f"🔧 Stage 2 config: {'Exclude same target' if drop_stage1_same_target else 'Include all targets'}")
 print(f"📁 Files saved:")
 print(f"   • oof_ft_transformer.csv (OOF predictions)")
 print(f"   • submission_ft_transformer.csv (raw predictions)")
 if 'optimized_df' in locals():
     print(f"   • submission_ft_transformer_optimized.csv (optimized)")
 
-print("\n🎉 FT Transformer solution complete!")
+print("\n🎉 2-Stage FT Transformer solution complete!")
 print("="*80) 
