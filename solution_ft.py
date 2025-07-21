@@ -92,7 +92,8 @@ LEARNING_RATE = 1e-4
 MAX_EPOCHS = 1000
 PATIENCE = 1000
 N_SPLITS = 5
-SEED = 42
+CV_COL = 5 # 1,2,3,4,5
+SEED = 42 * (2**(5-CV_COL))
 
 # FT Transformer parameters
 D_TOKEN = 64  # Token dimension
@@ -185,7 +186,7 @@ class TransformerBlock(nn.Module):
         
         return x
 
-def create_ft_transformer(n_features, n_targets):
+def create_ft_transformer(n_features, n_targets, is_tuning = False):
     """Create FT Transformer model using rtdl if available, otherwise custom implementation"""
     # from hypertab import HyperTabClassifier
     # DEVICE = "cuda:0" if torch.cuda.is_available() else "cpu"
@@ -199,19 +200,24 @@ def create_ft_transformer(n_features, n_targets):
     # tabpfn_config = ModelInterfaceConfig()
     # # tabpfn_config.POLYNOMIAL_FEATURES = "all"
     # # model_config = ModelConfig(emsize=100)
-    model = TabPFNRegressor(random_state=42, )
+    
+    n_estimators = 8
+    if not is_tuning:
+        model = TabPFNRegressor(random_state=SEED, n_estimators=n_estimators)
+    else:
     
     
     
     # model.interface_config_ = tabpfn_config
     # model.config_.emsize = 100
-    # model = AutoTabPFNRegressor(
-    #     # n_estimators=16,
-    #     random_state=42,
-    #     ignore_pretraining_limits=True,
-    #     # n_jobs=1,
-    #     # n_jobs_inference=1,
-    # )
+        model = AutoTabPFNRegressor(
+            max_time=300,
+            # n_estimators=16,
+            random_state=42,
+            ignore_pretraining_limits=True,
+            # n_jobs=1,
+            # n_jobs_inference=1,
+        )
     # from tabpfn_extensions.hpo import TunedTabPFNRegressor
     # model = TunedTabPFNRegressor(
     #     random_state=42,
@@ -584,7 +590,7 @@ class DistributionAwareCV:
                 val_idx_full = candidate_indices[val_idx]
                 yield np.sort(train_idx_full), np.sort(val_idx_full)
 
-kf = DistributionAwareCV(n_splits=N_SPLITS, test_data=X_test, stratify_col='Component5_fraction', random_state=SEED)
+kf = DistributionAwareCV(n_splits=N_SPLITS, test_data=X_test, stratify_col=f'Component{CV_COL}_fraction', random_state=SEED)
 
 fold_results = []
 
@@ -609,6 +615,8 @@ for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X, y, train_df), desc=
     stage1_test_preds = np.zeros((X_test.shape[0], n_targets))
     
     for target in range(n_targets):
+        # if target not in [2,6,7,8]:
+        #     continue
         print(f"    Target {target + 1}/{n_targets}")
         
         # Prepare target data
@@ -616,7 +624,8 @@ for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X, y, train_df), desc=
         y_val_fold_target = y_val_fold[:, target].reshape(-1, 1)
         
         # Stage 1 model training
-        stage1_model = create_ft_transformer(n_features, 1)
+        is_tuning = target in [2,6,7,8]
+        stage1_model = create_ft_transformer(n_features, 1, is_tuning)
 
         if target == 4:
             stage1_model.fit(X_train_og_fold, y_train_fold_target)
@@ -658,6 +667,12 @@ for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X, y, train_df), desc=
     # STAGE 2: Train models with Stage 1 predictions as features
     # ========================================
     print(f"  🚀 Stage 2: Training models with Stage 1 predictions...")
+
+    # preds_to_pick = [2,6]
+
+    # stage1_train_preds = stage1_train_preds[:, preds_to_pick]
+    # stage1_val_preds = stage1_val_preds[:, preds_to_pick]
+    # stage1_test_preds = stage1_test_preds[:, preds_to_pick]
     
     # Create Stage 2 features: original features + Stage 1 predictions
     X_train_stage2 = np.concatenate([X_train_fold, stage1_train_preds], axis=1)
@@ -681,6 +696,8 @@ for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X, y, train_df), desc=
     
     # Train Stage 2 models for each target
     for target in range(n_targets):
+        # if target not in [2,6,7,8]:
+        #     continue
         print(f"    Target {target + 1}/{n_targets}")
         
         # Prepare target data
@@ -784,7 +801,7 @@ print("-" * 50)
 
 # Save OOF predictions for analysis
 oof_df = pd.DataFrame(oof_preds, columns=blend_cols)
-oof_df.to_csv('oof_ft_transformer.csv', index=False)
+oof_df.to_csv(f'oof_ft_transformer_{CV_COL}.csv', index=False)
 
 # Create submission
 submission_df = pd.DataFrame(test_preds, columns=blend_cols)
@@ -792,8 +809,8 @@ submission_df['ID'] = test_ids
 submission_df = submission_df[['ID'] + blend_cols]  # Reorder columns
 
 # Save raw FT Transformer predictions
-submission_df.to_csv('submission_ft_transformer.csv', index=False)
-print(f"✅ Saved FT Transformer predictions to 'submission_ft_transformer.csv'")
+submission_df.to_csv(f'submission_ft_transformer_{CV_COL}.csv', index=False)
+print(f"✅ Saved FT Transformer predictions to 'submission_ft_transformer_{CV_COL}.csv'")
 
 # Apply post-processing optimization
 print("\n5. OPTIMIZING PREDICTIONS...")
@@ -806,9 +823,9 @@ try:
     optimized_df = pd.DataFrame(optimized_preds, columns=blend_cols)
     optimized_df['ID'] = test_ids
     optimized_df = optimized_df[['ID'] + blend_cols]
-    optimized_df.to_csv('submission_ft_transformer_optimized.csv', index=False)
+    optimized_df.to_csv(f'submission_ft_transformer_optimized_{CV_COL}.csv', index=False)
     
-    print(f"✅ Saved optimized predictions to 'submission_ft_transformer_optimized.csv'")
+    print(f"✅ Saved optimized predictions to 'submission_ft_transformer_optimized_{CV_COL}.csv'")
     
 except Exception as e:
     print(f"⚠️  Optimization failed: {e}")
