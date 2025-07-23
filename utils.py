@@ -61,7 +61,16 @@ class CustomMLP(nn.Module):
 
 
 
-def train_custom_mlp(X_train, y_train, X_val, y_val, use_weights_in_loss=True, device='cpu', epochs=10000, patience=5000, verbose=False):
+def train_custom_mlp(X_train, y_train, X_val, y_val, use_weights_in_loss=True, device='cpu', epochs=10000, patience=5000, verbose=False, hidden_sizes=None, dropout=None, lr=None, weight_decay=None):
+    if hidden_sizes==None:
+        hidden_sizes = [64,]
+    if dropout==None:
+        dropout = 0.1
+    if lr==None:
+        lr = 0.0002
+    if weight_decay==None:
+        weight_decay = 1e-5
+
     # Ensure we're using CPU to avoid segmentation faults
     device = 'cpu'
     
@@ -69,7 +78,7 @@ def train_custom_mlp(X_train, y_train, X_val, y_val, use_weights_in_loss=True, d
     torch.manual_seed(42)
     if torch.cuda.is_available():
         torch.cuda.manual_seed(42)
-        device = 'cuda'
+        # device = 'cuda'
     
     # Use RobustScaler for better handling of distribution shift
     # scaler = RobustScaler()
@@ -109,8 +118,8 @@ def train_custom_mlp(X_train, y_train, X_val, y_val, use_weights_in_loss=True, d
     model = CustomMLP(
         input_size=X_train.shape[1], 
         output_size=output_size,
-        hidden_sizes=[64,],
-        dropout=0.1
+        hidden_sizes=hidden_sizes,
+        dropout=dropout
     )
     # helpful for difficult t6 even f1t4; 
     # hidden_sizes=[64,32,],
@@ -122,8 +131,8 @@ def train_custom_mlp(X_train, y_train, X_val, y_val, use_weights_in_loss=True, d
     # Create optimizer, directly use parameters from config
     optimizer = optim.Adam(
         model.parameters(), 
-        lr=0.0002, 
-        weight_decay=1e-5  # L2 regularization
+        lr=lr, 
+        weight_decay=weight_decay  # L2 regularization
     )
     # Select loss function based on use_weights_in_loss flag
     if use_weights_in_loss:

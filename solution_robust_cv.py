@@ -39,12 +39,12 @@ use_autogluon     = False
 # ───────── FLAGS ─────────
 is_mlp_enabled    = False      # include MLP branch?
 use_lgbm          = False      # include LightGBM?
-use_cat           = True      # include CatBoost?
-use_independent_mlp = False
+use_cat           = False      # include CatBoost?
+use_independent_mlp = True
 use_pfn_transformer = False
 use_xgb           = False      # include XGBoost?
 
-N_SPLITS, SEED    = 5, 42
+N_SPLITS, SEED    = 20, 42
 ridge_alpha       = 0.01 if use_xgb and use_rf and use_et and use_svr else 1.0
 if use_pfn_transformer:
     ridge_alpha = 10
@@ -435,7 +435,7 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
         
         
         # 6, 7, 8, 2, 4
-        # if t not in [8, ]:
+        # if t not in [4, ]:
         #     continue
 
         
@@ -676,10 +676,101 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
 
             # single MLP per fold with custom loss (weighted MSE or standard MSE)
         if use_independent_mlp:
+            og_default_params = {
+                'hidden_sizes':[64,],
+                'dropout':0.1,
+                'lr':0.0002,
+                'weight_decay':1e-5,
+                'use_weights_in_loss':False
+            }
+            
+            # best_params = {
+            #     # 0:{
+            #     #     'hidden_sizes':[64,],
+            #     #     'dropout':0.1,
+            #     #     'lr':0.0001,
+            #     #     'weight_decay':1e-5,
+            #     #     'use_weights_in_loss':True
+            #     # },
+            #     0:og_default_params,
+            #     # 1:{
+            #     #     'hidden_sizes':[128],
+            #     #     'dropout':0.1,
+            #     #     'lr':0.0002,
+            #     #     'weight_decay':1e-5,
+            #     #     'use_weights_in_loss':True
+            #     # },
+            #     1:og_default_params,
+            #     2:{
+            #         'hidden_sizes':[64,32],
+            #         'dropout':0.2,
+            #         'lr':0.0004,
+            #         'weight_decay':1e-4,
+            #         'use_weights_in_loss':False
+            #     },
+            #     3:{
+            #         'hidden_sizes':[128],
+            #         'dropout':0.1,
+            #         'lr':0.0001,
+            #         'weight_decay':1e-5,
+            #         'use_weights_in_loss':False
+            #     },
+            #     4:{
+            #         'hidden_sizes':[64,32],
+            #         'dropout':0.1,
+            #         'lr':0.0002,
+            #         'weight_decay':1e-5,
+            #         'use_weights_in_loss':False
+            #     },
+            #     5:{
+            #         'hidden_sizes':[64,],
+            #         'dropout':0.1,
+            #         'lr':0.0001,
+            #         'weight_decay':1e-5,
+            #         'use_weights_in_loss':True
+            #     },
+            #     6:{
+            #         'hidden_sizes':[64,32],
+            #         'dropout':0.2,
+            #         'lr':0.0004,
+            #         'weight_decay':1e-4,
+            #         'use_weights_in_loss':False
+            #     },
+            #     7:{
+            #         'hidden_sizes':[128],
+            #         'dropout':0.2,
+            #         'lr':0.0004,
+            #         'weight_decay':1e-4,
+            #         'use_weights_in_loss':False
+            #     },
+            #     8:{
+            #         'hidden_sizes':[64,32],
+            #         'dropout':0.2,
+            #         'lr':0.0002,
+            #         'weight_decay':1e-4,
+            #         'use_weights_in_loss':True
+            #     },
+            #     # 9:{
+            #     #     'hidden_sizes':[128],
+            #     #     'dropout':0.2,
+            #     #     'lr':0.0001,
+            #     #     'weight_decay':1e-5,
+            #     #     'use_weights_in_loss':True
+            #     # },
+            #     9:og_default_params,
+            # }
+
+            best_params_ = og_default_params
             # Train custom MLP with appropriate loss function
             X_tr_mlp = X_tr[:,:index_original]
             X_val_mlp = X_val[:,:index_original]
-            model = train_custom_mlp(X_tr_mlp, y_tr[:, t], X_val_mlp, y_val[:, t], use_weights_in_loss=False, device='cpu', verbose=False)
+            model = train_custom_mlp(X_tr_mlp, y_tr[:, t], X_val_mlp, y_val[:, t], device='cpu', verbose=False, 
+                                 hidden_sizes=best_params_['hidden_sizes'], 
+                                 dropout=best_params_['dropout'], 
+                                 lr=best_params_['lr'], 
+                                 weight_decay=best_params_['weight_decay'], 
+                                 use_weights_in_loss=best_params_['use_weights_in_loss']
+                            )
             
             # Make predictions
             model.eval()
@@ -715,11 +806,11 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
             print(f"CALCULATING MAPE AGAIN PFN: {mean_absolute_percentage_error(y_val[:, t], oof_pfn[val_idx, t]):.4f}")
             # import pdb;pdb.set_trace()
         if use_autogluon:
-            time_to_run = 300
-            # time_to_run = 10
-            if t in [6,7,8,2,4]:
-                time_to_run = 3600
-                # time_to_run = 10
+            time_to_run = 600
+            # # time_to_run = 10
+            # if t in [6,7,8,2,4]:
+            #     time_to_run = 3600
+            #     # time_to_run = 10
 
             X_tr_autogluon = X_tr[:,:index_original]
             X_val_autogluon = X_val[:,:index_original]
@@ -756,6 +847,19 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
             val_data = TabularDataset(val_df_target)
             test_data = TabularDataset(test_df_target)
             
+            # predictor = TabularPredictor(   
+            #     label='target',
+            #     eval_metric=mape_scorer,
+            #     # eval_metric="mean_absolute_percentage_error",
+            #     verbosity=0
+            # ).fit(
+            #     train_data=train_data,
+            #     tuning_data=val_data,
+            #     presets="best_quality",
+            #     use_bag_holdout=True,
+            #     # time_limit = 60
+            #     time_limit = time_to_run
+            # )
             predictor = TabularPredictor(   
                 label='target',
                 eval_metric=mape_scorer,
@@ -766,8 +870,10 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
                 tuning_data=val_data,
                 presets="best_quality",
                 use_bag_holdout=True,
-                # time_limit = 60
-                time_limit = time_to_run
+                time_limit = time_to_run,
+                # hyperparameters={'NN_TORCH': {}},  # Only use TabularNeuralNetTorchModel
+                excluded_model_types=['XGB','GBM', 'CAT', 'RF', 'XT', 'KNN', 'LR', 'FASTAI'],
+                num_gpus=1
             )
             preds = predictor.predict(val_df_without_target)
             oof_autogluon[val_idx, t] = preds.to_numpy()
@@ -780,7 +886,25 @@ for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1),
         # Train custom MLP with appropriate loss function
         X_tr_mlp = X_tr[:,:index_original]
         X_val_mlp = X_val[:,:index_original]
-        model = train_custom_mlp(X_tr_mlp, y_tr, X_val_mlp, y_val, use_weights_in_loss=True, device='cpu', verbose=False)
+
+        og_default_params = {
+            'hidden_sizes':[64,],
+            'dropout':0.1,
+            'lr':0.0002,
+            'weight_decay':1e-5,
+            'use_weights_in_loss':False
+        }
+        
+
+        best_params_ = og_default_params
+
+        model = train_custom_mlp(X_tr_mlp, y_tr, X_val_mlp, y_val, device='cpu', verbose=False, 
+                                 hidden_sizes=best_params_['hidden_sizes'], 
+                                 dropout=best_params_['dropout'], 
+                                 lr=best_params_['lr'], 
+                                 weight_decay=best_params_['weight_decay'], 
+                                 use_weights_in_loss=best_params_['use_weights_in_loss']
+                            )
         
         # Make predictions
         model.eval()
@@ -1002,6 +1126,7 @@ pd.DataFrame(final_pred,
 print(f"\nSaved {fname} (pre-optimized)")
 print(pd.read_csv(fname).head())
 
+# import pdb; pdb.set_trace()
 # --- SYNTHETIC BLENDS PREDICTION ---
 if predict_syn:
     print("\nWriting syn preds to synthetic_blends.csv for ensemble predictions...")

@@ -5,7 +5,7 @@ import json
 import os
 import logging
 import datetime
-from sklearn.model_selection import train_test_split, KFold
+from sklearn.model_selection import train_test_split, KFold, StratifiedKFold
 from sklearn.metrics import mean_absolute_percentage_error
 from xgboost import XGBRegressor
 from lightgbm import LGBMRegressor
@@ -19,19 +19,65 @@ import torch.optim as optim
 from torch.utils.data import TensorDataset, DataLoader
 import warnings
 from optuna.integration import CatBoostPruningCallback
+from utils import CustomMLP, WeightedMSELoss
 # Suppress warnings
 warnings.filterwarnings('ignore')
 
 # Constants
 SEED = 42
 N_FOLDS = 5  # Number of folds for cross-validation
-N_TRIALS = 50  # Number of trials for each model optimization
+N_TRIALS = 100  # Number of trials for each model optimization
 PARAMS_DIR = "params"
 LOGS_DIR = "logs"
 
 # Create params and logs directories if they don't exist
 os.makedirs(PARAMS_DIR, exist_ok=True)
 os.makedirs(LOGS_DIR, exist_ok=True)
+
+# ───────── DISTRIBUTION-AWARE CV CLASS ─────────
+class DistributionAwareCV:
+    """
+    Cross-validation that creates validation sets more similar to test distribution
+    """
+    def __init__(self, n_splits=5, test_data=None, stratify_col=None, random_state=42):
+        self.n_splits = n_splits
+        self.test_data = test_data
+        self.stratify_col = stratify_col
+        self.random_state = random_state
+        self.clamp = 1e-2  # Always force samples with any target < clamp into train
+    
+    def split(self, X, y=None, df=None):
+        """Create distribution-aware splits, always keeping any sample with any target < clamp in train."""
+        n_samples = X.shape[0]
+        
+        # Identify indices where any target is less than clamp
+        if y is not None:
+            # y shape: (n_samples, n_targets)
+            y = np.asarray(y)
+            force_train_mask = (np.abs(y) < self.clamp).any(axis=1)
+            force_train_indices = np.where(force_train_mask)[0]
+            candidate_indices = np.where(~force_train_mask)[0]
+        else:
+            force_train_indices = np.array([], dtype=int)
+            candidate_indices = np.arange(n_samples)
+        
+        if self.stratify_col is not None and df is not None:
+            stratify_values = df.iloc[candidate_indices][self.stratify_col].values
+            bins = np.percentile(stratify_values, np.linspace(0, 100, 6))
+            bin_indices = np.digitize(stratify_values, bins) - 1
+            bin_indices = np.clip(bin_indices, 0, 4)
+            skf = StratifiedKFold(n_splits=self.n_splits, shuffle=True, random_state=self.random_state)
+            for train_idx, val_idx in skf.split(X[candidate_indices], bin_indices):
+                # Map back to original indices
+                train_idx_full = np.concatenate([force_train_indices, candidate_indices[train_idx]])
+                val_idx_full = candidate_indices[val_idx]
+                yield np.sort(train_idx_full), np.sort(val_idx_full)
+        else:
+            kf = KFold(n_splits=self.n_splits, shuffle=True, random_state=self.random_state)
+            for train_idx, val_idx in kf.split(X[candidate_indices]):
+                train_idx_full = np.concatenate([force_train_indices, candidate_indices[train_idx]])
+                val_idx_full = candidate_indices[val_idx]
+                yield np.sort(train_idx_full), np.sort(val_idx_full)
 
 # Setup logging
 def setup_logger(model_name, use_weights_in_loss=True):
@@ -247,7 +293,7 @@ def load_data():
     print(f"Full dataset: X shape={X.shape}, y shape={y.shape}")
     print(f"Will use {N_FOLDS}-fold cross-validation for hyperparameter optimization")
     
-    return X, y
+    return X, y, train_df
 
 # Save parameters to JSON
 def save_params(filename, params, logger=None):
@@ -966,6 +1012,209 @@ def optimize_mlp(X, y, use_weights_in_loss=True):
     
     return best_params
 
+# ───────── MLP PER TARGET OPTIMIZATION ─────────
+def optimize_mlp_per_target(X, y, target_idx, train_df):
+    """
+    Optimize MLP hyperparameters for a specific target.
+    
+    Args:
+        X: Feature matrix
+        y: Target matrix (all targets)
+        target_idx: Target index (0-indexed)
+    """
+    # Setup logger
+    logger = setup_logger(f"mlp_target_{target_idx}", True)  # Will be overridden by trial parameter
+    logger.info(f"Optimizing MLP for target {target_idx}...")
+    
+    # Extract the specific target
+    y_target = y[:, target_idx]
+    logger.info(f"Target {target_idx} shape: {y_target.shape}")
+    
+    # Set PyTorch to use single thread to avoid segmentation faults
+    torch.set_num_threads(1)
+    
+    def objective(trial: optuna.Trial):
+        # Hyperparameters to optimize based on user requirements
+        hidden_sizes_choice = trial.suggest_categorical('hidden_sizes', [
+            [128], 
+            [64], 
+            [64, 32]
+        ])
+
+        torch.manual_seed(42)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed(42)
+            device = 'cuda'
+        
+        dropout = trial.suggest_categorical('dropout', [0.1, 0.2])
+        
+        lr = trial.suggest_categorical('lr', [0.0002, 0.0001, 0.0004])
+        
+        # Make use_weights_in_loss a study parameter
+        use_weights_in_loss = trial.suggest_categorical('use_weights_in_loss', [True, False])
+        
+        weight_decay = trial.suggest_categorical('weight_decay', [1e-5, 1e-4])
+        
+        params = {
+            'hidden_sizes': hidden_sizes_choice,
+            'dropout': dropout,
+            'lr': lr,
+            'use_weights_in_loss': use_weights_in_loss,
+            'weight_decay': weight_decay,
+        }
+        
+        logger.info(f"Trial {trial.number}: Testing parameters {params}")
+        
+        # Use distribution-aware cross-validation
+        cv = DistributionAwareCV(n_splits=N_FOLDS, random_state=SEED)
+        cv_scores = []
+        
+        for fold, (train_idx, val_idx) in enumerate(cv.split(X, y, train_df)):
+            X_train_fold, X_val_fold = X[train_idx], X[val_idx]
+            y_train_fold, y_val_fold = y_target[train_idx], y_target[val_idx]
+            
+            # Convert to PyTorch tensors
+            X_train_tensor = torch.FloatTensor(X_train_fold)
+            y_train_tensor = torch.FloatTensor(y_train_fold)
+            X_val_tensor = torch.FloatTensor(X_val_fold)
+            y_val_tensor = torch.FloatTensor(y_val_fold)
+            
+            # Create model with trial parameters
+            try:
+                output_size = 1  # Single target
+            except:
+                output_size = 1
+                
+            model = CustomMLP(
+                input_size=X.shape[1], 
+                output_size=output_size,
+                hidden_sizes=hidden_sizes_choice,
+                dropout=dropout
+            )
+            
+            # Create optimizer with trial parameters
+            optimizer = optim.Adam(
+                model.parameters(), 
+                lr=lr, 
+                weight_decay=weight_decay
+            )
+            
+            # Select loss function based on trial parameter
+            if use_weights_in_loss:
+                criterion = WeightedMSELoss()
+            else:
+                criterion = nn.MSELoss()
+            
+            # Training loop with early stopping
+            best_val_loss = float('inf')
+            patience_counter = 0
+            best_model_state = None
+            patience = 5000  # Reduced for CV
+            epochs = 10000   # Reduced for CV
+            
+            for epoch in range(epochs):
+                # Training
+                model.train()
+                batch_size = 64
+                n_samples = X_train_tensor.shape[0]
+                indices = torch.randperm(n_samples)
+                total_train_loss = 0
+                
+                total_batches = 0
+                for start_idx in range(0, n_samples, batch_size):
+                    end_idx = min(start_idx + batch_size, n_samples)
+                    batch_indices = indices[start_idx:end_idx]
+                    
+                    X_batch = X_train_tensor[batch_indices]
+                    y_batch = y_train_tensor[batch_indices]
+                    
+                    optimizer.zero_grad()
+                    batch_pred = model(X_batch)
+                    # If y_batch is one-dimensional, add another dimension
+                    if len(y_batch.shape) == 1:
+                        y_batch = y_batch.unsqueeze(1)
+                    batch_loss = criterion(batch_pred, y_batch)
+                    batch_loss.backward()
+                    optimizer.step()
+                    
+                    total_train_loss += batch_loss.item() * len(batch_indices)
+                    total_batches+=1
+                
+                # Validation
+                model.eval()
+                with torch.no_grad():
+                    # Process validation in batches
+                    n_val_samples = X_val_tensor.shape[0]
+                    val_preds = []
+                    
+                    for start_idx in range(0, n_val_samples, batch_size):
+                        end_idx = min(start_idx + batch_size, n_val_samples)
+                        val_batch = X_val_tensor[start_idx:end_idx]
+                        batch_pred = model(val_batch)
+                        val_preds.append(batch_pred)
+                    
+                    val_pred = torch.cat(val_preds, dim=0)
+                    if val_pred.shape[1] == 1:
+                        val_pred = val_pred.squeeze(1)
+                    val_loss = mean_absolute_percentage_error(y_val_tensor, val_pred)
+                    
+                    # if epoch%50==0:
+                    #     print(f"Epoch {epoch} Fold {fold+1} TRAIN MAPE: {total_train_loss/total_batches:.4f} VAL MAPE: {val_loss:.4f} BEST VAL LOSS: {best_val_loss:.4f}")
+                
+                # Early stopping
+                if val_loss < best_val_loss:
+                    best_val_loss = val_loss
+                    patience_counter = 0
+                    best_model_state = {k: v.clone() for k, v in model.state_dict().items()}
+                else:
+                    patience_counter += 1
+                    if patience_counter >= patience:
+                        break
+            
+            # Load best model and get final predictions
+            if best_model_state is not None:
+                model.load_state_dict(best_model_state)
+            model.eval()
+            
+            with torch.no_grad():
+                y_pred = model(X_val_tensor).squeeze(1).numpy()
+                fold_mape = mean_absolute_percentage_error(y_val_fold, y_pred)
+            
+            cv_scores.append(fold_mape)
+            logger.debug(f"Fold {fold+1} MAPE: {fold_mape:.4f}")
+        
+        # Return average MAPE across all folds
+        avg_cv_mape = np.mean(cv_scores)
+        logger.info(f"Trial {trial.number} CV average MAPE: {avg_cv_mape:.4f}")
+        return avg_cv_mape
+    
+    # Create study
+    study = optuna.create_study(direction='minimize')
+    
+    # Seed initial values from utils.py current parameters
+    initial_params = {
+        'hidden_sizes': [64],
+        'dropout': 0.1,
+        'lr': 0.0002,
+        'use_weights_in_loss': False,  # Current default in utils.py
+        'weight_decay': 1e-5
+    }
+    
+    # Enqueue the initial trial with current parameters
+    study.enqueue_trial(initial_params)
+    logger.info(f"Enqueued initial trial with current parameters: {initial_params}")
+    
+    # Run optimization
+    study.optimize(objective, n_trials=N_TRIALS, callbacks=[lambda study, trial: log_trial_callback(study, trial, logger)])
+    
+    # Get best parameters
+    best_params = study.best_params
+    
+    logger.info(f"Best MLP parameters for target {target_idx}: {best_params}")
+    logger.info(f"Best MAPE for target {target_idx}: {study.best_value:.4f}")
+    
+    return best_params
+
 # Main function to run all optimizations
 def run_optimization(use_weights_in_loss=True):
     # Setup main logger
@@ -973,7 +1222,8 @@ def run_optimization(use_weights_in_loss=True):
     main_logger.info(f"Starting hyperparameter optimization with use_weights_in_loss={use_weights_in_loss}")
     
     # Load data for cross-validation
-    X, y = load_data()
+    X, y, train_df = load_data()
+    X = X[:,:55]
     main_logger.info(f"Data loaded: X shape={X.shape}, y shape={y.shape}")
     
     # Optimize each model
@@ -984,7 +1234,8 @@ def run_optimization(use_weights_in_loss=True):
         'rf': optimize_rf,
         'et': optimize_et,
         'svr': optimize_svr,
-        'mlp': optimize_mlp
+        'mlp': optimize_mlp,
+        'mlp_per_target': 'mlp_per_target'  # Special case for per-target optimization
     }
     
     # Ask which models to optimize
@@ -1005,21 +1256,38 @@ def run_optimization(use_weights_in_loss=True):
     
     # Run optimization for selected models
     for model_name in selected_models:
-        main_logger.info(f"Starting {N_FOLDS}-fold CV optimization for {model_name}")
-        optimize_func = models_to_optimize[model_name]
-        best_params = optimize_func(X, y, use_weights_in_loss)
-        
-        # Save parameters
-        weights_suffix = "_weighted" if use_weights_in_loss else ""
-        save_params(f"{model_name}{weights_suffix}_params.json", best_params, main_logger)
-        main_logger.info(f"Completed optimization for {model_name}")
+        if model_name == 'mlp_per_target':
+            # Special handling for MLP per target optimization
+            main_logger.info("Starting MLP per-target optimization...")
+            
+            # Ask for target index
+            print(f"\nAvailable targets: 0-{y.shape[1]-1}")
+            target_idx = int(input("Enter target index (0-indexed): "))
+            
+            if target_idx < 0 or target_idx >= y.shape[1]:
+                main_logger.error(f"Invalid target index: {target_idx}. Must be between 0 and {y.shape[1]-1}")
+                continue
+            
+            main_logger.info(f"Starting {N_FOLDS}-fold CV optimization for MLP target {target_idx}")
+            best_params = optimize_mlp_per_target(X, y, target_idx, train_df)
+            
+            # Save parameters
+            weights_suffix = ""
+            save_params(f"mlp_target_{target_idx}{weights_suffix}_params.json", best_params, main_logger)
+            main_logger.info(f"Completed optimization for MLP target {target_idx}")
+        else:
+            main_logger.info(f"Starting {N_FOLDS}-fold CV optimization for {model_name}")
+            optimize_func = models_to_optimize[model_name]
+            best_params = optimize_func(X, y, use_weights_in_loss)
+            
+            # Save parameters
+            weights_suffix = "_weighted" if use_weights_in_loss else ""
+            save_params(f"{model_name}{weights_suffix}_params.json", best_params, main_logger)
+            main_logger.info(f"Completed optimization for {model_name}")
     
     main_logger.info("All optimizations completed!")
     print("\nOptimization completed!")
 
 if __name__ == "__main__":
-    # Ask about weighted loss
-    use_weights = False
-    
-    # Run optimization
-    run_optimization(use_weights_in_loss=use_weights) 
+    # Run optimization (loss function choice is now part of the optimization)
+    run_optimization(use_weights_in_loss=True)  # This will be overridden for mlp_per_target 
