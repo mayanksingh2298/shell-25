@@ -92,7 +92,8 @@ LEARNING_RATE = 1e-4
 MAX_EPOCHS = 1000
 PATIENCE = 1000
 N_SPLITS = 5
-CV_COL = 5 # 1,2,3,4,5
+import os
+CV_COL = int(os.environ.get('CV_COL', 5))  # 1,2,3,4,5
 SEED = 42 * (2**(5-CV_COL))
 
 # FT Transformer parameters
@@ -206,10 +207,6 @@ def create_ft_transformer(n_features, n_targets, is_tuning = False):
         model = TabPFNRegressor(random_state=SEED, n_estimators=n_estimators)
     else:
     
-    
-    
-    # model.interface_config_ = tabpfn_config
-    # model.config_.emsize = 100
         model = AutoTabPFNRegressor(
             max_time=300,
             # n_estimators=16,
@@ -508,11 +505,8 @@ if add_physics_feats:
 feature_cols = [col for col in train_df.columns if not col.startswith("BlendProperty")]
 blend_cols = [col for col in train_df.columns if col.startswith("BlendProperty")]
 feature_cols_og = [col for col in train_df_original.columns if not col.startswith("BlendProperty")]
-# Remove fraction columns if specified
-if drop_frac_cols:
-    frac_cols = [col for col in feature_cols if col.endswith("_fraction")]
-    feature_cols = [col for col in feature_cols if col not in frac_cols]
-    print(f"Dropped {len(frac_cols)} fraction columns")
+
+cols_to_drop = ["Component1_Property1","Component2_Property1","Component3_Property1","Component4_Property1","Component5_Property1"]
 
 print(f"Features: {len(feature_cols)}")
 print(f"Targets: {len(blend_cols)}")
@@ -520,10 +514,11 @@ index_original = 55
 # Extract matrices
 X = train_df[feature_cols].values.astype(np.float32)
 X_org = train_df_original[feature_cols_og].values.astype(np.float32)
+X_dropped = train_df[feature_cols_og].drop(cols_to_drop, axis=1).values.astype(np.float32)
 
 y = train_df[blend_cols].values.astype(np.float32)
 X_test = test_feats[feature_cols].values.astype(np.float32)
-
+X_test_dropped = test_feats[feature_cols_og].drop(cols_to_drop, axis=1).values.astype(np.float32)
 X_test_org = test_feats_original[feature_cols_og].values.astype(np.float32)
 
 print(f"X shape: {X.shape}")
@@ -603,6 +598,8 @@ for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X, y, train_df), desc=
     y_train_fold, y_val_fold = y[train_idx], y[val_idx]
 
     X_train_og_fold, X_val_og_fold = X_org[train_idx], X_org[val_idx]
+
+    X_train_dropped_fold, X_val_dropped_fold = X_dropped[train_idx], X_dropped[val_idx]
     
     # ========================================
     # STAGE 1: Train models for each target
@@ -622,10 +619,43 @@ for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X, y, train_df), desc=
         # Prepare target data
         y_train_fold_target = y_train_fold[:, target].reshape(-1, 1)
         y_val_fold_target = y_val_fold[:, target].reshape(-1, 1)
+
+        
+        # X_train_fold_resampled = X_train_fold
+        # y_train_fold_target_resampled = y_train_fold_target
+
+        ### RESAMPLINGGGGG
+        # resampling_strategy = (1/np.abs(y_train_fold_target)).squeeze().astype(int).tolist()
+        # resampling_strategy_logged = []
+        # for x in resampling_strategy:
+        #     if x==0:
+        #         resampling_strategy_logged.append(1)
+        #     else:
+        #         resampling_strategy_logged.append(max(1,int(np.log(x)/np.log(20))))
+
+        # # Resample data based on the resampling strategy
+        # X_train_resampled = []
+        # y_train_resampled = []
+        
+        # for i in range(len(X_train_fold)):
+        #     # Add each sample according to its resampling weight
+        #     repeats = resampling_strategy_logged[i]
+        #     for _ in range(repeats):
+        #         X_train_resampled.append(X_train_fold[i])
+        #         y_train_resampled.append(y_train_fold_target[i])
+        
+        # # Convert lists back to numpy arrays
+        # X_train_fold_resampled = np.array(X_train_resampled)
+        # y_train_fold_target_resampled = np.array(y_train_resampled)
+
+        ### RESAMPLINGGGGG
+    
         
         # Stage 1 model training
         is_tuning = target in [2,6,7,8]
+        # is_tuning = False
         stage1_model = create_ft_transformer(n_features, 1, is_tuning)
+
 
         if target == 4:
             stage1_model.fit(X_train_og_fold, y_train_fold_target)
@@ -639,6 +669,13 @@ for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X, y, train_df), desc=
             stage1_train_preds[:, target] = stage1_model.predict(X_train_fold).flatten()
             stage1_val_preds[:, target] = stage1_model.predict(X_val_fold).flatten()
             stage1_test_preds[:, target] = stage1_model.predict(X_test).flatten()
+        # elif target in [2]:
+        elif False:
+            stage1_model.fit(X_train_dropped_fold, y_train_fold_target)
+            # Stage 1 predictions
+            stage1_train_preds[:, target] = stage1_model.predict(X_train_dropped_fold).flatten()
+            stage1_val_preds[:, target] = stage1_model.predict(X_val_dropped_fold).flatten()
+            stage1_test_preds[:, target] = stage1_model.predict(X_test_dropped).flatten()
         else:
             stage1_model.fit(X_train_fold[:,:index_original], y_train_fold_target)
             # Stage 1 predictions
@@ -687,6 +724,10 @@ for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X, y, train_df), desc=
     X_val_stage2_og = np.concatenate([X_val_og_fold, stage1_val_preds], axis=1)
     X_test_stage2_og = np.concatenate([X_test_org, stage1_test_preds], axis=1)
 
+    X_train_stage2_dropped = np.concatenate([X_train_dropped_fold, stage1_train_preds], axis=1)
+    X_val_stage2_dropped = np.concatenate([X_val_dropped_fold, stage1_val_preds], axis=1)
+    X_test_stage2_dropped = np.concatenate([X_test_dropped, stage1_test_preds], axis=1)
+
     # X_train_stage2 = np.concatenate([stage1_train_preds], axis=1)
     # X_val_stage2 = np.concatenate([stage1_val_preds], axis=1)
     # X_test_stage2 = np.concatenate([stage1_test_preds], axis=1)
@@ -730,6 +771,11 @@ for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X, y, train_df), desc=
                 X_train_stage2_target = X_train_stage2
                 X_val_stage2_target = X_val_stage2
                 X_test_stage2_target = X_test_stage2
+            # elif target in [2]:
+            elif False:
+                X_train_stage2_target = X_train_stage2_dropped
+                X_val_stage2_target = X_val_stage2_dropped
+                X_test_stage2_target = X_test_stage2_dropped
             else:
                 X_train_stage2_target = X_train_stage2_not_extra_cols
                 X_val_stage2_target = X_val_stage2_not_extra_cols
@@ -747,7 +793,9 @@ for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X, y, train_df), desc=
             print(f"      Stage 2 features: {n_features} (original) + {n_targets} (all Stage 1 preds) = {n_features_stage2_target}")
         
         # Stage 2 model training
-        stage2_model = create_ft_transformer(n_features_stage2_target, 1)
+        # is_tuning = target in [2,6,7,8]
+        is_tuning = False
+        stage2_model = create_ft_transformer(n_features_stage2_target, 1, is_tuning)
         stage2_model.fit(X_train_stage2_target, y_train_fold_target)
         
         # Stage 2 predictions
