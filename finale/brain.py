@@ -301,6 +301,12 @@ def train_mlp(train_data: pd.DataFrame,
     n_train = X.shape[0]
     oof_mlp_ind = np.zeros((n_train, n_tgt))
 
+    epochs = 10000
+    patience = 5000
+    if fast_mode:
+        epochs = 2000
+        patience = 100
+
     kf = final_utils.DistributionAwareCV(stratify_col=f'Component5_fraction',)
     for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1), total=N_SPLITS, desc="Outer CV"):
         X_tr, X_val = X[tr_idx], X[val_idx]
@@ -320,11 +326,13 @@ def train_mlp(train_data: pd.DataFrame,
             X_tr_mlp = X_tr[:,:index_original]
             X_val_mlp = X_val[:,:index_original]
             model = final_utils.train_custom_mlp(X_tr_mlp, y_tr[:, t], X_val_mlp, y_val[:, t], device='cpu', verbose=False, 
+                                 epochs=epochs,
+                                 patience=patience,
                                  hidden_sizes=best_params_['hidden_sizes'], 
                                  dropout=best_params_['dropout'], 
                                  lr=best_params_['lr'], 
                                  weight_decay=best_params_['weight_decay'], 
-                                 use_weights_in_loss=best_params_['use_weights_in_loss']
+                                 use_weights_in_loss=best_params_['use_weights_in_loss'],
                             )
             # Make predictions
             model.eval()
@@ -351,19 +359,20 @@ def train_mlp(train_data: pd.DataFrame,
 
 
 
-def train(train_data: pd.DataFrame, saved_model_id = "best", fast_mode = False):
+def train(train_data: pd.DataFrame, saved_model_id = "best", fast_mode = False, edge_mode = False):
     # get y true
     blend_cols = [col for col in train_data.columns if col.startswith("BlendProperty")]
     y = train_data[blend_cols].values.astype(np.float32)
     
     # train mlp
-    oof_mlp_ind = train_mlp(train_data, saved_model_id, fast_mode)
+    oof_mlp_ind = train_mlp(train_data, saved_model_id, fast_mode = fast_mode or edge_mode)
 
-    # train tabpfn
-    oof_tabpfn = train_tabpfn(train_data, saved_model_id, fast_mode)
+    if not edge_mode:
+        # train tabpfn
+        oof_tabpfn = train_tabpfn(train_data, saved_model_id, fast_mode = True)
 
-    # train catboost ensemble
-    train_catboost_ensemble(oof_mlp_ind, oof_tabpfn, y, saved_model_id, fast_mode)
+        # train catboost ensemble
+        train_catboost_ensemble(oof_mlp_ind, oof_tabpfn, y, saved_model_id, fast_mode = fast_mode)
 
 def infer_mlp(test_df: pd.DataFrame,
               saved_model_id = "best", fast_mode = False
@@ -593,6 +602,7 @@ if __name__ == "__main__":
     print(f"Created test subset with {len(test_df_subset)} rows")
 
     # Training models
+    train(train_df, "fast", edge_mode=True, fast_mode=True)
     # if torch.cuda.is_available():
     #     train_tabpfn(train_df, "test", True)
     # else:
@@ -615,5 +625,5 @@ if __name__ == "__main__":
     # train_catboost_ensemble(oof_mlp_preds, oof_tabpfn_preds, y_true, "test", False)
 
     # Infering
-    data = infer(test_df_subset, "best", edge_mode=True)
+    data = infer(test_df_subset, "fast", edge_mode=True, fast_mode=True)
     import pdb; pdb.set_trace()

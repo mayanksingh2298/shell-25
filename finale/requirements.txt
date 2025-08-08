@@ -23,3 +23,11 @@ torch-geometric==2.5.3     # meta-pkg; depends on scatter/sparse/cluster
 imbalanced-learn
 tabpfn
 tabpfn-extensions[all]
+
+# --- web backend ---
+fastapi>=0.112
+uvicorn[standard]>=0.30
+python-multipart>=0.0.9
+pydantic>=2.6
+orjson>=3.10
+reportlab>=4.2  # for mocked PDF reports

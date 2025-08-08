@@ -1,0 +1,10 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Minimal black & white theme */
+html, body, #root { height: 100%; }
+body { @apply bg-white text-black; }
+.muted { @apply text-gray-500; }
+.soft-border { @apply border-black/10; }
+

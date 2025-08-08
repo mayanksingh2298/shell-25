@@ -1,0 +1,434 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import random
+import string
+import time
+from io import BytesIO
+from typing import Any, Dict, List, Optional
+
+from fastapi import BackgroundTasks, FastAPI, File, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field
+from pathlib import Path
+import pandas as pd
+import numpy as np
+from sklearn.model_selection import KFold
+from sklearn.linear_model import Ridge
+from sklearn.metrics import mean_absolute_percentage_error
+from scipy.stats import ks_2samp
+
+
+def _gen_job_id(prefix: str) -> str:
+    rand = "".join(random.choices(string.ascii_lowercase + string.digits, k=8))
+    return f"{prefix}_{int(time.time())}_{rand}"
+
+
+app = FastAPI(title="Blend Lab API", version="0.1.0")
+
+# CORS for local dev (Vite default port 5173)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ---- Mock data / helpers ----
+
+CLAMPING_CONFIG: Dict[str, float] = {
+    "BlendProperty1": 0.05,
+    "BlendProperty2": 0.02,
+    "BlendProperty3": 0.02,
+    "BlendProperty4": 0.055,
+    "BlendProperty5": 0.025,
+    "BlendProperty6": 0.0,
+    "BlendProperty7": 0.09,
+    "BlendProperty8": 0.08,
+    "BlendProperty9": 0.12,
+    "BlendProperty10": 0.0,
+}
+
+
+def _mock_predictions(n_rows: int) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    for i in range(n_rows):
+        row: Dict[str, Any] = {"ID": i}
+        for t in range(1, 11):
+            val = round(random.uniform(-0.2, 1.2), 6)
+            name = f"BlendProperty{t}"
+            thresh = CLAMPING_CONFIG.get(name, 0.0)
+            row[name] = 0.0 if abs(val) < thresh else val
+            row[f"{name}_clamped"] = abs(val) < thresh
+        # Simple spec: target 3 and 8 between 0.07 and 0.12
+        row["spec_pass"] = (0.07 <= row["BlendProperty3"] <= 0.12) and (0.07 <= row["BlendProperty8"] <= 0.12)
+        row["uncertainty"] = round(random.uniform(0.01, 0.1), 3)
+        rows.append(row)
+    return rows
+
+
+def _mock_explain() -> Dict[str, Any]:
+    features = [
+        "Component1_fraction",
+        "Component2_fraction",
+        "Component3_fraction",
+        "Component4_fraction",
+        "Component5_fraction",
+        "wmean_prop1",
+        "wvar_prop3",
+        "Component3_Property7",
+        "Component5_Property2",
+    ]
+    def topk():
+        vals = [round(random.uniform(-0.2, 0.6), 4) for _ in features]
+        pairs = sorted(zip(features, vals), key=lambda x: -abs(x[1]))[:6]
+        return [{"feature": f, "shap": v} for f, v in pairs]
+
+    per_target = {f"BlendProperty{i}": topk() for i in range(1, 11)}
+    return {
+        "catboost": per_target,  # pretend native SHAP
+        "tabpfn": per_target,    # approximate perm importance
+        "mlp": per_target,       # gradient saliency
+    }
+
+
+# ---- Schemas ----
+
+class PredictRequest(BaseModel):
+    fractions: List[float] = Field(..., min_items=5, max_items=5, description="Five fractions summing to 1.0")
+    mode: str = Field("ensemble", description="ensemble|fast|edge")
+    component_overrides: Optional[Dict[str, float]] = None
+
+
+class InferenceStartResponse(BaseModel):
+    jobId: str
+
+
+class ExplainRequest(BaseModel):
+    row: Optional[Dict[str, Any]] = None
+    target: Optional[str] = None
+    model: Optional[str] = None
+
+
+class CopilotQuery(BaseModel):
+    mode: str = "general"
+    query: str = ""
+    context: Optional[Dict[str, Any]] = None
+
+
+class TrainingStartRequest(BaseModel):
+    saved_model_id: str = "best"
+    folds: int = 5
+    fast_mode: bool = False
+
+
+class ReportGenerateRequest(BaseModel):
+    kind: str = "batch"
+    ref: Optional[str] = None
+
+
+# ---- Routes ----
+
+@app.get("/health")
+async def health() -> Dict[str, str]:
+    return {"status": "healthy"}
+
+
+@app.get("/models")
+async def list_models() -> Dict[str, Any]:
+    return {
+        "models": [
+            {"id": "best", "folds": 5, "date": "2025-07-01", "device": "GPU/CPU"},
+            {"id": "fast", "folds": 1, "date": "2025-07-02", "device": "CPU"},
+            {"id": "edge", "folds": 5, "date": "2025-07-03", "device": "CPU-only (MLP)"},
+        ]
+    }
+
+
+@app.post("/predict")
+async def predict(req: PredictRequest) -> Dict[str, Any]:
+    # Mock: ignore input and return one row of predictions
+    row = _mock_predictions(1)[0]
+    return {"predictions": row}
+
+
+@app.post("/inference/start", response_model=InferenceStartResponse)
+async def start_inference(file: UploadFile = File(...), mode: str = "ensemble") -> InferenceStartResponse:
+    # In a real impl, store file and dispatch a background job
+    job_id = _gen_job_id("infer")
+    return InferenceStartResponse(jobId=job_id)
+
+
+@app.get("/inference/{job_id}/result")
+async def get_inference_result(job_id: str, rows: int = 25) -> Dict[str, Any]:
+    # Return mocked predictions
+    data = _mock_predictions(rows)
+    return {"jobId": job_id, "rows": data}
+
+
+@app.websocket("/ws/infer/{job_id}")
+async def ws_infer(ws: WebSocket, job_id: str):
+    await ws.accept()
+    try:
+        for i in range(0, 101, 10):
+            evt = {
+                "type": "progress",
+                "jobId": job_id,
+                "percent": i,
+                "stage": random.choice(["upload", "parsing", "mlp", "tabpfn", "catboost", "clamp", "finalizing"]),
+                "metric_update": {"val_mape": round(random.uniform(10, 40), 3)},
+            }
+            await ws.send_text(json.dumps(evt))
+            await asyncio.sleep(0.4)
+        await ws.send_text(json.dumps({"type": "completed", "jobId": job_id}))
+        await ws.close()
+    except WebSocketDisconnect:
+        return
+
+
+@app.post("/train/start")
+async def start_train(req: TrainingStartRequest) -> Dict[str, Any]:
+    job_id = _gen_job_id("train")
+    return {"jobId": job_id, "saved_model_id": req.saved_model_id, "folds": req.folds, "fast_mode": req.fast_mode}
+
+
+@app.websocket("/ws/train/{job_id}")
+async def ws_train(ws: WebSocket, job_id: str):
+    await ws.accept()
+    try:
+        epochs = 30
+        for e in range(epochs + 1):
+            evt = {
+                "type": "metric_update",
+                "jobId": job_id,
+                "epoch": e,
+                "train_loss": round(1.0 / (e + 1) + random.uniform(0, 0.05), 4),
+                "val_mape": {f"BlendProperty{i}": round(random.uniform(2, 45), 3) for i in range(1, 11)},
+                "status": "running" if e < epochs else "completed",
+            }
+            await ws.send_text(json.dumps(evt))
+            await asyncio.sleep(0.3)
+        await ws.close()
+    except WebSocketDisconnect:
+        return
+
+
+@app.post("/explain")
+async def explain(req: ExplainRequest) -> Dict[str, Any]:
+    return {"explanations": _mock_explain()}
+
+
+@app.post("/report/generate")
+async def generate_report(req: ReportGenerateRequest) -> Dict[str, Any]:
+    job_id = _gen_job_id("report")
+    return {"jobId": job_id, "kind": req.kind, "ref": req.ref}
+
+
+@app.websocket("/ws/report/{job_id}")
+async def ws_report(ws: WebSocket, job_id: str):
+    await ws.accept()
+    try:
+        for i in range(0, 101, 20):
+            await ws.send_text(json.dumps({"type": "progress", "jobId": job_id, "percent": i}))
+            await asyncio.sleep(0.3)
+        await ws.send_text(json.dumps({"type": "pdf_ready", "jobId": job_id}))
+        await ws.close()
+    except WebSocketDisconnect:
+        return
+
+
+@app.get("/report/{job_id}.pdf")
+async def get_report_pdf(job_id: str):
+    # Lightweight in-memory PDF
+    try:
+        from reportlab.lib.pagesizes import letter
+        from reportlab.pdfgen import canvas
+    except Exception:
+        # If reportlab isn't installed, return a plain text stream with PDF mime for demo
+        content = f"Report {job_id} (install reportlab for real PDF)".encode()
+        return StreamingResponse(BytesIO(content), media_type="application/pdf")
+
+    buffer = BytesIO()
+    c = canvas.Canvas(buffer, pagesize=letter)
+    textobject = c.beginText(72, 720)
+    textobject.textLine(f"Blend Lab Report: {job_id}")
+    textobject.textLine("")
+    textobject.textLine("This is a mocked PDF report.")
+    c.drawText(textobject)
+    c.showPage()
+    c.save()
+    buffer.seek(0)
+    return StreamingResponse(buffer, media_type="application/pdf")
+
+
+@app.post("/copilot/query")
+async def copilot(req: CopilotQuery) -> Dict[str, Any]:
+    reply = "Here's a quick take based on the current context. This is a mocked response."
+    actions: List[Dict[str, Any]] = []
+    if req.mode == "blend":
+        actions.append({"type": "adjust_fraction", "component": 3, "delta": -0.05})
+    return {"reply": reply, "actions": actions}
+
+
+# ---------------- Data Analysis ----------------
+
+DATA_DIR = Path(__file__).parent / "data"
+
+
+def _columns_by_role(df: pd.DataFrame) -> Dict[str, List[str]]:
+    frac_cols = [c for c in df.columns if c.endswith("_fraction")] or list(df.columns[:5])
+    target_cols = [c for c in df.columns if c.startswith("BlendProperty")]
+    # Component properties often follow Component{1..5}_Property{1..10}
+    prop_cols = [c for c in df.columns if "_Property" in c and c not in target_cols]
+    feature_cols = [c for c in df.columns if c not in target_cols]
+    return {
+        "fractions": frac_cols,
+        "targets": target_cols,
+        "properties": prop_cols,
+        "features": feature_cols,
+    }
+
+
+def _hist(series: pd.Series, bins: int = 40) -> Dict[str, Any]:
+    values = series.replace([np.inf, -np.inf], np.nan).dropna().to_numpy()
+    if values.size == 0:
+        return {"bins": [], "counts": []}
+    counts, edges = np.histogram(values, bins=bins)
+    bins_mids = ((edges[:-1] + edges[1:]) / 2.0).tolist()
+    return {"bins": bins_mids, "counts": counts.tolist()}
+
+
+def _ridge_baseline_mape(df: pd.DataFrame, feature_cols: List[str], target_cols: List[str]) -> Dict[str, float]:
+    X = df[feature_cols].to_numpy()
+    out: Dict[str, float] = {}
+    kf = KFold(n_splits=3, shuffle=True, random_state=42)
+    for t in target_cols:
+        y = df[t].to_numpy()
+        fold_scores: List[float] = []
+        for tr, va in kf.split(X):
+            model = Ridge(alpha=1.0)
+            model.fit(X[tr], y[tr])
+            pred = model.predict(X[va])
+            score = float(mean_absolute_percentage_error(np.abs(y[va]) + 1e-12, np.abs(pred) + 1e-12))
+            fold_scores.append(score)
+        out[t] = float(np.mean(fold_scores))
+    return out
+
+
+def _top_feature_corr(df: pd.DataFrame, feature_cols: List[str], target_cols: List[str], top_k: int = 8) -> Dict[str, List[Dict[str, Any]]]:
+    # Compute correlations efficiently
+    corr = df[feature_cols + target_cols].corr(method="pearson").loc[feature_cols, target_cols]
+    result: Dict[str, List[Dict[str, Any]]] = {}
+    for t in target_cols:
+        s = corr[t].abs().sort_values(ascending=False).head(top_k)
+        result[t] = [{"feature": idx, "corr": float(val)} for idx, val in s.items()]
+    return result
+
+
+def _targets_corr(df: pd.DataFrame, target_cols: List[str]) -> List[Dict[str, Any]]:
+    c = df[target_cols].corr().round(4)
+    out: List[Dict[str, Any]] = []
+    for i, ti in enumerate(target_cols):
+        for j, tj in enumerate(target_cols):
+            out.append({"row": ti, "col": tj, "value": float(c.iloc[i, j])})
+    return out
+
+
+def _ks_drift(upload_df: pd.DataFrame, ref_df: pd.DataFrame, feature_cols: List[str]) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    for f in feature_cols:
+        a = ref_df[f].replace([np.inf, -np.inf], np.nan).dropna().to_numpy()
+        b = upload_df[f].replace([np.inf, -np.inf], np.nan).dropna().to_numpy()
+        if len(a) == 0 or len(b) == 0:
+            stat = 0.0
+        else:
+            stat = float(ks_2samp(a, b).statistic)
+        rows.append({"feature": f, "ks": stat})
+    rows.sort(key=lambda x: -x["ks"])
+    return rows[:15]
+
+
+def _analyze_dataframe(df: pd.DataFrame, ref_df: Optional[pd.DataFrame] = None) -> Dict[str, Any]:
+    roles = _columns_by_role(df)
+    frac_cols, target_cols, feature_cols = roles["fractions"], roles["targets"], roles["features"]
+
+    # Basic stats
+    stats = {
+        "num_rows": int(df.shape[0]),
+        "num_columns": int(df.shape[1]),
+        "missing_pct": float(df.isna().mean().mean()),
+        "fractions": frac_cols,
+        "targets": target_cols,
+    }
+
+    # Histograms for fractions and targets
+    frac_hists = {c: _hist(df[c], bins=40) for c in frac_cols}
+    tgt_hists = {c: _hist(df[c], bins=40) for c in target_cols}
+
+    # Top feature correlations per target
+    top_corr = _top_feature_corr(df, feature_cols, target_cols)
+
+    # Target-target correlation matrix
+    tgt_corr = _targets_corr(df, target_cols)
+
+    # Baseline difficulty via Ridge 3-fold MAPE
+    baseline_mape = _ridge_baseline_mape(df, feature_cols, target_cols)
+
+    # Clamping proximity (share of target values below threshold)
+    clamp_impact = {}
+    for t in target_cols:
+        th = CLAMPING_CONFIG.get(t, 0.0)
+        if th > 0:
+            v = df[t].abs().to_numpy()
+            clamp_impact[t] = float((v < th).mean())
+        else:
+            clamp_impact[t] = 0.0
+
+    # Drift vs reference (if provided)
+    drift = None
+    if ref_df is not None:
+        drift = _ks_drift(df, ref_df, frac_cols + [c for c in feature_cols if c not in frac_cols][:50])
+
+    return {
+        "stats": stats,
+        "fraction_hist": frac_hists,
+        "target_hist": tgt_hists,
+        "top_feature_corr": top_corr,
+        "targets_corr": tgt_corr,
+        "baseline_mape": baseline_mape,
+        "clamp_impact": clamp_impact,
+        "drift": drift,
+    }
+
+
+@app.get("/data-analysis/default")
+async def data_analysis_default() -> Dict[str, Any]:
+    csv_path = DATA_DIR / "train.csv"
+    if not csv_path.exists():
+        raise FileNotFoundError(f"Could not find default dataset at {csv_path}")
+    df = pd.read_csv(csv_path)
+    return _analyze_dataframe(df)
+
+
+@app.post("/data-analysis/upload")
+async def data_analysis_upload(file: UploadFile = File(...)) -> Dict[str, Any]:
+    content = await file.read()
+    df = pd.read_csv(BytesIO(content))
+    # Compare against default train.csv for drift
+    ref_path = DATA_DIR / "train.csv"
+    ref_df = pd.read_csv(ref_path) if ref_path.exists() else None
+    return _analyze_dataframe(df, ref_df)
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    port = int(os.environ.get("PORT", 8000))
+    uvicorn.run("server:app", host="0.0.0.0", port=port, reload=True)
+
+

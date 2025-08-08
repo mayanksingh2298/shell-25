@@ -3,6 +3,8 @@
 *.h5
 *.model
 
+
+node_modules
 catboost_info/
 analysis
 # Byte-compiled / optimized / DLL files
