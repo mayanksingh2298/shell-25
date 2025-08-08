@@ -366,7 +366,7 @@ def train(train_data: pd.DataFrame, saved_model_id = "best", fast_mode = False):
     train_catboost_ensemble(oof_mlp_ind, oof_tabpfn, y, saved_model_id, fast_mode)
 
 def infer_mlp(test_df: pd.DataFrame,
-              saved_model_id = "best",
+              saved_model_id = "best", fast_mode = False
               ) -> np.ndarray:
     "output oof predictions on the whole train data and save the models"
     N_SPLITS, SEED    = 5, 42
@@ -412,10 +412,13 @@ def infer_mlp(test_df: pd.DataFrame,
 
 
 def infer_tabpfn(test_df: pd.DataFrame,
-                 saved_model_id = "best",
+                 saved_model_id = "best", fast_mode = False
                  ) -> np.ndarray:
     torch.set_num_threads(1)
     N_SPLITS = 5
+    if fast_mode:
+        N_SPLITS = 1
+
     DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     print(f"Using device: {DEVICE}")
     test_ids = test_df.pop("ID").values
@@ -498,7 +501,7 @@ def infer_tabpfn(test_df: pd.DataFrame,
 
 def infer_catboost_ensemble(test_predictions_mlp: np.ndarray,
                             test_predictions_tabpfn: np.ndarray,
-                            saved_model_id = "best") -> np.ndarray:
+                            saved_model_id = "best", fast_mode = False) -> np.ndarray:
     """
     Make predictions using the trained CatBoost ensemble models.
     
@@ -555,19 +558,24 @@ def infer_catboost_ensemble(test_predictions_mlp: np.ndarray,
     
     return final_pred
 
-def infer(test_df: pd.DataFrame, saved_model_id = "best",) -> np.ndarray:
+def infer(test_df: pd.DataFrame, saved_model_id = "best", fast_mode = False, edge_mode = False) -> np.ndarray:
     # get mlp preds
-    test_mlp_ind = infer_mlp(test_df.copy(), saved_model_id)
+    test_mlp_ind = infer_mlp(test_df.copy(), saved_model_id, fast_mode = fast_mode)
 
-    # get tabpfn preds
-    test_tabpfn = infer_tabpfn(test_df.copy(), saved_model_id)
+    if edge_mode:
+        catboost_preds = test_mlp_ind
+    
+    else:
+        # get tabpfn preds
+        test_tabpfn = infer_tabpfn(test_df.copy(), saved_model_id, fast_mode = fast_mode)
 
-    # get catboost preds
-    catboost_preds = infer_catboost_ensemble(test_mlp_ind, test_tabpfn, saved_model_id)
+        # get catboost preds
+        catboost_preds = infer_catboost_ensemble(test_mlp_ind, test_tabpfn, saved_model_id, fast_mode = fast_mode)
 
     # do final clamping
     # Convert numpy array to DataFrame with proper column names
     blend_properties = [f"BlendProperty{i+1}" for i in range(10)]
+
     catboost_preds_df = pd.DataFrame(catboost_preds, columns=blend_properties)
     
     # Apply clamping
@@ -579,6 +587,10 @@ def infer(test_df: pd.DataFrame, saved_model_id = "best",) -> np.ndarray:
 if __name__ == "__main__":
     train_df = pd.read_csv("data/train.csv")
     test_df = pd.read_csv("data/test.csv")
+
+    # Create a subset of test_df with only 10 rows for quick testing
+    test_df_subset = test_df.head(10).copy()
+    print(f"Created test subset with {len(test_df_subset)} rows")
 
     # Training models
     # if torch.cuda.is_available():
@@ -603,5 +615,5 @@ if __name__ == "__main__":
     # train_catboost_ensemble(oof_mlp_preds, oof_tabpfn_preds, y_true, "test", False)
 
     # Infering
-    data = infer(test_df, "test")
+    data = infer(test_df_subset, "best", edge_mode=True)
     import pdb; pdb.set_trace()
