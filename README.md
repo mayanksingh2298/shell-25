@@ -160,6 +160,31 @@ ind MLP (with mlp bugfix) + PFM (2stage;tgt4ogft;adding features to other cols; 
 t1 0.02 clamp
 t2 0.02 clamp
 
+-------
+python solution_ft.py
+python solution_robust_cv.py
+
+use_ridge = False
+catboost 20k, 7 depth
+python ridge.py
+python clamp_fixed.py
+cp submission_clamped_fixed.csv submission.csv
+python clamp.py 0.12 8
+cp submission_clamped.csv submission.csv
+python clamp.py 0.02 1,2
+
+[for final deployment; since i cant do a fixed clamp strategy; im trying my best]
+t0 -> 0.05
+t1 -> 0.02
+t2 -> 0.02
+t3 -> 0.055
+t4 -> 0.025
+t5 -> 0
+t6 -> 0.09
+t7 -> 0.08
+t8 -> 0.12
+t9 -> 0
+
 
 - targets hard: 6, 7, 8, 2, 4 (0 indexing) (cat,ind_mlp,pfn,autogluon)
 t    2                         4                           6                            7                            8
