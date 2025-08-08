@@ -1,6 +1,6 @@
 import React from 'react'
 import { Link, useLocation } from 'react-router-dom'
-import { Home as HomeIcon, BarChart3, Settings as SettingsIcon, Upload, Brain, FileText, MessageSquare, X, Activity } from 'lucide-react'
+import { Home as HomeIcon, BarChart3, Brain, X, FlaskConical, Cpu, PlayCircle } from 'lucide-react'
 import { Button } from './ui'
 
 interface SidebarProps {
@@ -13,10 +13,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ sidebarOpen, setSidebarOpen })
   const nav = [
     { name: 'Home', href: '/', icon: HomeIcon },
     { name: 'Data Analysis', href: '/data', icon: BarChart3 },
-    { name: 'Inference', href: '/inference', icon: Upload },
-    { name: 'Blend Lab', href: '/blend', icon: Activity },
     { name: 'Models', href: '/models', icon: Brain },
-    { name: 'Training', href: '/training', icon: BarChart3 },
+    { name: 'Training', href: '/training', icon: Cpu },
+    { name: 'Inference', href: '/inference', icon: PlayCircle },
+    { name: 'Live Blend', href: '/blend', icon: FlaskConical },
   ]
   return (
     <>

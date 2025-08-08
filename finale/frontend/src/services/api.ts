@@ -8,6 +8,13 @@ export const api = {
   startTraining: (cfg: any) => fetch(`${API_BASE}/train/start`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg) }).then((r) => r.json()),
   dataAnalysisDefault: () => fetch(`${API_BASE}/data-analysis/default`).then((r) => r.json()),
   dataAnalysisUpload: (file: File) => { const fd = new FormData(); fd.append('file', file); return fetch(`${API_BASE}/data-analysis/upload`, { method: 'POST', body: fd }).then((r) => r.json()) },
+  modelStatus: (modelId: string, kind?: 'training'|'inference', tail: number = 200) => {
+    const q = new URLSearchParams(); if (kind) q.set('kind', kind); if (tail) q.set('tail', String(tail));
+    return fetch(`${API_BASE}/models/${modelId}/status?${q.toString()}`).then((r) => r.json())
+  },
+  trainModel: (modelId: string, mode: 'edge'|'fast'|'deep') => fetch(`${API_BASE}/models/${modelId}/train/start?mode=${mode}`, { method: 'POST' }).then((r) => r.json()),
+  inferModel: (modelId: string, mode: 'edge'|'fast'|'deep', file: File) => { const fd = new FormData(); fd.append('file', file); return fetch(`${API_BASE}/models/${modelId}/infer/start?mode=${mode}`, { method: 'POST', body: fd }).then((r) => r.json()) },
+  downloadResultsUrl: (modelId: string) => `${API_BASE}/models/${modelId}/results.csv`,
 }
 
 export { API_BASE }

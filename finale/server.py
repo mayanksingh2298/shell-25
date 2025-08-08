@@ -9,10 +9,11 @@ import time
 from io import BytesIO
 from typing import Any, Dict, List, Optional
 
-from fastapi import BackgroundTasks, FastAPI, File, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import BackgroundTasks, FastAPI, File, UploadFile, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
+import importlib
 from pathlib import Path
 import pandas as pd
 import numpy as np
@@ -141,13 +142,23 @@ async def health() -> Dict[str, str]:
 
 @app.get("/models")
 async def list_models() -> Dict[str, Any]:
-    return {
-        "models": [
-            {"id": "best", "folds": 5, "date": "2025-07-01", "device": "GPU/CPU"},
-            {"id": "fast", "folds": 1, "date": "2025-07-02", "device": "CPU"},
-            {"id": "edge", "folds": 5, "date": "2025-07-03", "device": "CPU-only (MLP)"},
-        ]
-    }
+    models_root = Path(__file__).parent / "models"
+    result: List[Dict[str, Any]] = []
+    if models_root.exists():
+        for p in sorted([d for d in models_root.iterdir() if d.is_dir()]):
+            status_file = p / "STATUS.txt"
+            status = status_file.read_text().strip() if status_file.exists() else "READY"
+            modes: List[str] = []
+            if (p / "mlp_ind").exists():
+                modes.append("edge")
+            if (p / "tabpfn_stage2").exists():
+                modes.extend(["fast", "deep"])  # both supported per user rule
+            result.append({
+                "id": p.name,
+                "status": status,
+                "modes_supported": sorted(list(set(modes))),
+            })
+    return {"models": result}
 
 
 @app.post("/predict")
@@ -423,6 +434,137 @@ async def data_analysis_upload(file: UploadFile = File(...)) -> Dict[str, Any]:
     ref_path = DATA_DIR / "train.csv"
     ref_df = pd.read_csv(ref_path) if ref_path.exists() else None
     return _analyze_dataframe(df, ref_df)
+
+
+# ---------------- Model Train/Infer orchestration ----------------
+
+CURRENT_JOB: Optional[Dict[str, Any]] = None
+
+
+def _ensure_free_or_raise():
+    """Restrict to a single concurrent TRAINING job. Inference is always allowed."""
+    global CURRENT_JOB
+    if CURRENT_JOB is not None and CURRENT_JOB.get("type") == "training":
+        raise HTTPException(status_code=409, detail=f"Training in progress for {CURRENT_JOB['model_id']}")
+
+
+def _tail_file(path: Path, tail: int = 200) -> List[str]:
+    if not path.exists():
+        return []
+    try:
+        with path.open("r", encoding="utf-8") as f:
+            lines = f.readlines()
+        return [ln.rstrip("\n") for ln in lines[-tail:]]
+    except Exception:
+        return []
+
+
+def _model_paths(model_id: str) -> Dict[str, Path]:
+    root = Path(__file__).parent / "models" / model_id
+    return {
+        "root": root,
+        "status": root / "STATUS.txt",
+        "train_log": root / "training_logs.jsonl",
+        "infer_log": root / "inference_logs.jsonl",
+        "results": root / "results.csv",
+        "input": root / "input.csv",
+    }
+
+
+def _mode_flags(mode: str) -> Dict[str, bool]:
+    if mode == "edge":
+        return {"edge_mode": True, "fast_mode": True}
+    if mode == "fast":
+        return {"edge_mode": False, "fast_mode": True}
+    if mode == "deep":
+        return {"edge_mode": False, "fast_mode": False}
+    raise HTTPException(status_code=400, detail="invalid mode")
+
+
+def _import_brain():
+    try:
+        return importlib.import_module("finale.brain")
+    except Exception:
+        return importlib.import_module("brain")
+
+
+@app.get("/models/{model_id}/status")
+async def model_status(model_id: str, kind: Optional[str] = None, tail: int = 200) -> Dict[str, Any]:
+    paths = _model_paths(model_id)
+    status = paths["status"].read_text().strip() if paths["status"].exists() else "READY"
+    logs: Dict[str, Any] = {}
+    if kind in ("training", None):
+        logs["training"] = _tail_file(paths["train_log"], tail)
+    if kind in ("inference", None):
+        logs["inference"] = _tail_file(paths["infer_log"], tail)
+    return {"model_id": model_id, "status": status, "logs": logs}
+
+
+@app.get("/models/{model_id}/results.csv")
+async def download_results(model_id: str):
+    paths = _model_paths(model_id)
+    if not paths["results"].exists():
+        raise HTTPException(status_code=404, detail="results.csv not found")
+    return StreamingResponse(paths["results"].open("rb"), media_type="text/csv")
+
+
+@app.post("/models/{model_id}/train/start")
+async def start_model_training(model_id: str, mode: str = "fast") -> Dict[str, Any]:
+    _ensure_free_or_raise()
+    brain = _import_brain()
+    flags = _mode_flags(mode)
+    paths = _model_paths(model_id)
+    paths["root"].mkdir(parents=True, exist_ok=True)
+
+    # mark job (training lock)
+    global CURRENT_JOB
+    CURRENT_JOB = {"type": "training", "model_id": model_id, "mode": mode, "started_at": time.time()}
+
+    def _run():
+        try:
+            train_csv = Path(__file__).parent / "data" / "train.csv"
+            df = pd.read_csv(train_csv)
+            brain.train(df, saved_model_id=model_id, fast_mode=flags["fast_mode"], edge_mode=flags["edge_mode"])  # writes logs/status
+        except Exception as e:
+            paths["status"].write_text(f"READY")
+            global CURRENT_JOB
+            CURRENT_JOB = None
+            raise e
+
+    asyncio.get_event_loop().run_in_executor(None, _run)
+    return {"jobId": _gen_job_id("train"), "model_id": model_id, "mode": mode}
+
+
+@app.post("/models/{model_id}/infer/start")
+async def start_model_inference(model_id: str, mode: str = "fast", file: UploadFile = File(...)) -> Dict[str, Any]:
+    # allow inference only when model is READY
+    paths = _model_paths(model_id)
+    status = paths["status"].read_text().strip() if paths["status"].exists() else "READY"
+    if status not in ("READY",):
+        raise HTTPException(status_code=409, detail=f"Model status is {status}; try later")
+
+    brain = _import_brain()
+    flags = _mode_flags(mode)
+    paths["root"].mkdir(parents=True, exist_ok=True)
+
+    # save input
+    data = await file.read()
+    paths["input"].write_bytes(data)
+
+    def _run():
+        try:
+            df = pd.read_csv(paths["input"])  # expects ID column etc.
+            preds_df = brain.infer(df, saved_model_id=model_id, fast_mode=flags["fast_mode"], edge_mode=flags["edge_mode"])  # writes logs/status
+            preds_df.to_csv(paths["results"], index=False)
+        except Exception as e:
+            paths["status"].write_text(f"READY")
+            global CURRENT_JOB
+            CURRENT_JOB = None
+            raise e
+
+    # Inference can run regardless of CURRENT_JOB
+    asyncio.get_event_loop().run_in_executor(None, _run)
+    return {"jobId": _gen_job_id("infer"), "model_id": model_id, "mode": mode}
 
 
 if __name__ == "__main__":

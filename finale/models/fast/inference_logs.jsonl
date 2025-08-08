@@ -1,0 +1,7 @@
+{"ts":"2025-08-08T15:50:52.941493Z","event":"start","kind":"inference","mode":"edge"}
+{"ts":"2025-08-08T15:50:52.960603Z","stage":"mlp_ind_infer","fold":1}
+{"ts":"2025-08-08T15:50:52.964779Z","stage":"mlp_ind_infer","fold":2}
+{"ts":"2025-08-08T15:50:52.968906Z","stage":"mlp_ind_infer","fold":3}
+{"ts":"2025-08-08T15:50:52.972878Z","stage":"mlp_ind_infer","fold":4}
+{"ts":"2025-08-08T15:50:52.976700Z","stage":"mlp_ind_infer","fold":5}
+{"ts":"2025-08-08T15:50:52.977845Z","event":"finish","ok":true,"rows":500 }

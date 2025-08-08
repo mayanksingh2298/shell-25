@@ -13,7 +13,7 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenSidebar, healthFetcher }) 
   const up = health?.status === 'healthy' || health?.status === 'ok'
   return (
     <header className="h-16 bg-white border-b soft-border flex items-center justify-between px-6">
-      <div className="flex items-center"><Button className="lg:hidden mr-2" onClick={onOpenSidebar}><Menu className="w-4 h-4" /></Button><h2 className="text-lg font-semibold">Machine Learning Platform</h2></div>
+      <div className="flex items-center"><Button className="lg:hidden mr-2" onClick={onOpenSidebar}><Menu className="w-4 h-4" /></Button><h2 className="text-lg font-semibold">Shell Blender by Bob</h2></div>
       <div className="flex items-center gap-2"><div className={`w-2 h-2 rounded-full ${up ? 'bg-black' : 'bg-gray-400'}`} /><span className="text-sm muted">{health?.status || 'unknown'}</span></div>
     </header>
   )

@@ -1,71 +1,9 @@
 TODOS:
+- add live blend feature
+- add shap / explainability in catboost, mlp and tabpfn
 - Add LLM copilot to data analysis tab and inference / Live blend tab
-
-
-- panes: Home
-            Data Analysis
-            Inference
-            Blend Lab
-            Training
-            Reports
-            Models & Registry
-            Settings
-
-- Data Analysis
-Tabs: Overview, Distributions, Correlations, Difficult Targets, Global Importance, Clamping Impact
-Components: DatasetStatsCard, DistributionPlot, CorrelationHeatmap, TargetDifficultyBadges, GlobalFeatureImportanceHeatmap, ClampingImpactBar
-Copilot mini prompt for questions on stats
-
-- Inference (explainability embedded)
-Left column
-CsvUpload (template, schema check)
-InferenceOptions (Full/Fast/Edge; spec profile select; clamp visibility)
-RunInferenceButton + JobStatus
-Optional “Quick What‑If” mini blend (sliders + predict) with deep-link to Blend Lab
-Main area
-PredictionsTable (ID, 10 properties, spec flags, uncertainty, clamp badge)
-LiveMetricsPanel (latency, queue) and streaming progress
-Right side drawer: ExplainDrawer (opens from row action or hotkey)
-Row context selector (current selection)
-Tabs:
-CatBoost SHAP: ShapBar, ShapHeatmap, top-k features, feature-grouping (fractions, weighted stats, component props)
-TabPFN explain: permutation importance and local surrogate summary; clearly labeled “approximate”
-MLP explain: gradient saliency/Integrated Gradients (top features), optional input-occlusion
-Target selector (t1..t10)
-“Add to PDF” and “Generate PDF” buttons (single-row or multi-row explain reports)
-Exports: CSV/XLSX, “Generate batch PDF summary”
-Copilot inline: summarize batch, find spec failures, ask “why this row failed t8?”
-
-- Blend Lab (explainability embedded)
-Left
-FractionSliders (sum to 1; lock/normalize; presets)
-Optional ComponentPropsPanel (override component property values)
-PredictModeToggle (compare MLP/TabPFN/Ensemble)
-Main
-PropertiesCardGrid
-Each property tile: value, ribbon CI (disagreement/bootstraps), spec badge, clamp badge
-Inline “Explain” button per property opens ExplainPanel inline beneath the grid (or as right drawer if pref)
-SensitivityExplorer (sweep one fraction; PDP-like; overlay ribbons)
-SaveScenario / OpenScenario deep links; “Generate Scenario PDF”
-Explain panel (inline or drawer)
-Same tabs and visuals as Inference, scoped to current scenario
-“Compare modes” toggle to show SHAP/importance deltas between models
-Copilot dock
-Natural language “Change Component 3 by 5%” → applies + re-runs + narrates
-“Meet t3 in [0.07,0.09] minimizing t8” → runs constrained search and explains trade-offs
-
-- Training
-TrainingForm (select models, folds, fast/edge)
-JobsList with controls
-TrainingLiveCharts (loss/val MAPE per target; streamed)
-LogsConsole
-ArtifactsPanel (download, promote to default)
-Reports
-Generated PDFs: inference batch, per-row explain, scenario reports; filters + download/share
-Models & Registry
-Cards per saved_model_id: folds, date, MAPE per target, size, device support; set default/rollback/delete
-Settings
-Spec profiles, clamp display options, performance defaults, API token
+- complete ppt
+- sexify UI like graphs of losses
 
 
 # Ideas for application

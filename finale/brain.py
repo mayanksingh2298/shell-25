@@ -4,17 +4,63 @@ import final_utils
 import os
 from catboost import CatBoostRegressor
 from pathlib import Path
+from datetime import datetime
 import pickle
 import torch
 from tqdm import tqdm
 from sklearn.metrics import mean_absolute_percentage_error
+
+def _now_iso() -> str:
+    return datetime.utcnow().isoformat() + "Z"
+
+
+def _model_dir(saved_model_id: str) -> Path:
+    return Path(f"models/{saved_model_id}")
+
+
+def _write_status(saved_model_id: str, status: str) -> None:
+    try:
+        d = _model_dir(saved_model_id)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "STATUS.txt").write_text(status)
+    except Exception:
+        pass
+
+
+def _open_log(saved_model_id: str, kind: str, mode: str, clear: bool = False):
+    """Return an open file handle for JSONL logs. kind in {training,inference}."""
+    d = _model_dir(saved_model_id)
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / ("training_logs.jsonl" if kind == "training" else "inference_logs.jsonl")
+    if clear:
+        try:
+            p.write_text("")
+        except Exception:
+            pass
+    try:
+        f = p.open("a", encoding="utf-8")
+        f.write(f"{{\"ts\":\"{_now_iso()}\",\"event\":\"start\",\"kind\":\"{kind}\",\"mode\":\"{mode}\"}}\n")
+        f.flush()
+        return f
+    except Exception:
+        return None
+
+
+def _log_event(fh, payload: str) -> None:
+    try:
+        if fh is not None:
+            fh.write(payload + "\n")
+            fh.flush()
+    except Exception:
+        pass
+
 
 def clamp(preds: pd.DataFrame, ) -> pd.DataFrame:
     return final_utils.clamp(preds)
 
 def train_catboost_ensemble(oof_predictions_mlp: np.ndarray, 
                             oof_predictions_tabpfn: np.ndarray, 
-                            y_true, saved_model_id = "best", fast_mode = False) -> None:
+                            y_true, saved_model_id = "best", fast_mode = False, _log_fh=None) -> None:
     """
     Train a CatBoost ensemble model for each target using MLP and TabPFN OOF predictions.
     
@@ -104,6 +150,7 @@ def train_catboost_ensemble(oof_predictions_mlp: np.ndarray,
             pickle.dump(catboost_model, f)
         
         print(f"  Best iteration: {catboost_model.best_iteration_}")
+        _log_event(_log_fh, f"{{\"ts\":\"{_now_iso()}\",\"stage\":\"catboost\",\"target\":\"{target_name}\",\"best_iteration\":{int(catboost_model.best_iteration_)} }}")
         print(f"  Model saved to {model_file}")
     
     print(f"\n✅ Trained and saved {n_targets} CatBoost ensemble models to {model_dir}")
@@ -111,7 +158,7 @@ def train_catboost_ensemble(oof_predictions_mlp: np.ndarray,
     return None
 
 def train_tabpfn(train_data: pd.DataFrame,
-                 saved_model_id = "best", fast_mode = False) -> np.ndarray:
+                 saved_model_id = "best", fast_mode = False, _log_fh=None) -> np.ndarray:
     "output oof predictions on the whole train data and save the models"
     torch.set_num_threads(1)
     N_SPLITS = 5
@@ -140,6 +187,7 @@ def train_tabpfn(train_data: pd.DataFrame,
 
     for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X, y, train_df), desc="Cross-Validation", total=N_SPLITS)):
         print(f"\n🔄 Fold {fold + 1}/{N_SPLITS}")
+        _log_event(_log_fh, f"{{\"ts\":\"{_now_iso()}\",\"stage\":\"tabpfn_fold\",\"fold\":{fold+1}}}")
         X_train_fold, X_val_fold = X[train_idx], X[val_idx]
         y_train_fold, y_val_fold = y[train_idx], y[val_idx]
 
@@ -184,6 +232,7 @@ def train_tabpfn(train_data: pd.DataFrame,
                 stage1_val_preds[:, target] = stage1_model.predict(X_val_fold[:,:index_original]).flatten()
             stage1_val_score = mean_absolute_percentage_error(y_val_fold_target.squeeze(), stage1_val_preds[:, target])
             print(f"      Stage 1 Val MAPE: {stage1_val_score:.6f}")
+            _log_event(_log_fh, f"{{\"ts\":\"{_now_iso()}\",\"stage\":\"tabpfn_stage1\",\"fold\":{fold+1},\"target\":{target+1},\"val_mape\":{float(stage1_val_score):.6f}}}")
             
             # Save Stage 1 model to disk
             model_dir = Path(f"models/{saved_model_id}/tabpfn_stage1/")
@@ -258,6 +307,7 @@ def train_tabpfn(train_data: pd.DataFrame,
             # Calculate Stage 2 validation score
             stage2_val_score = mean_absolute_percentage_error(y_val_fold_target.squeeze(), stage2_val_preds)
             print(f"      Stage 2 Val MAPE: {stage2_val_score:.6f}")
+            _log_event(_log_fh, f"{{\"ts\":\"{_now_iso()}\",\"stage\":\"tabpfn_stage2\",\"fold\":{fold+1},\"target\":{target+1},\"val_mape\":{float(stage2_val_score):.6f}}}")
 
             # Save Stage 2 model to disk
             model_dir = Path(f"models/{saved_model_id}/tabpfn_stage2/")
@@ -273,6 +323,7 @@ def train_tabpfn(train_data: pd.DataFrame,
         # Calculate fold MAPE for all targets
         fold_mape = mean_absolute_percentage_error(y_val_fold.flatten(), oof_preds[val_idx].flatten())
         print(f"  Fold {fold + 1} Overall MAPE: {fold_mape:.6f}")
+        _log_event(_log_fh, f"{{\"ts\":\"{_now_iso()}\",\"stage\":\"tabpfn_fold_summary\",\"fold\":{fold+1},\"overall_mape\":{float(fold_mape):.6f}}}")
         
         # Clean up memory
         del stage1_train_preds, stage1_val_preds
@@ -283,7 +334,7 @@ def train_tabpfn(train_data: pd.DataFrame,
 
                     
 def train_mlp(train_data: pd.DataFrame,
-              saved_model_id = "best", fast_mode = False) -> np.ndarray:
+              saved_model_id = "best", fast_mode = False, _log_fh=None) -> np.ndarray:
     "output oof predictions on the whole train data and save the models"
     N_SPLITS, SEED    = 5, 42
     train_df_original = train_data.copy()
@@ -342,7 +393,9 @@ def train_mlp(train_data: pd.DataFrame,
                 X_val_tensor = torch.FloatTensor(X_val_mlp)
                 oof_mlp_ind[val_idx, t] = model(X_val_tensor).squeeze(1).numpy()
 
-            print(f"CALCULATING MAPE AGAIN ind mlp: {mean_absolute_percentage_error(y_val[:, t], oof_mlp_ind[val_idx, t]):.4f}")
+            cur_mape = mean_absolute_percentage_error(y_val[:, t], oof_mlp_ind[val_idx, t])
+            print(f"CALCULATING MAPE AGAIN ind mlp: {cur_mape:.4f}")
+            _log_event(_log_fh, f"{{\"ts\":\"{_now_iso()}\",\"stage\":\"mlp_ind\",\"fold\":{fold},\"target\":{t+1},\"val_mape\":{float(cur_mape):.6f}}}")
 
             model_dir = Path(f"models/{saved_model_id}/mlp_ind/")
             model_dir.mkdir(parents=True, exist_ok=True)
@@ -363,19 +416,25 @@ def train(train_data: pd.DataFrame, saved_model_id = "best", fast_mode = False, 
     # get y true
     blend_cols = [col for col in train_data.columns if col.startswith("BlendProperty")]
     y = train_data[blend_cols].values.astype(np.float32)
+    # status + logs
+    _write_status(saved_model_id, "TRAINING")
+    _log_fh = _open_log(saved_model_id, kind="training", mode=("edge" if edge_mode else ("fast" if fast_mode else "deep")), clear=True)
     
     # train mlp
-    oof_mlp_ind = train_mlp(train_data, saved_model_id, fast_mode = fast_mode or edge_mode)
+    oof_mlp_ind = train_mlp(train_data, saved_model_id, fast_mode = fast_mode or edge_mode, _log_fh=_log_fh)
 
     if not edge_mode:
         # train tabpfn
-        oof_tabpfn = train_tabpfn(train_data, saved_model_id, fast_mode = True)
+        oof_tabpfn = train_tabpfn(train_data, saved_model_id, fast_mode = True, _log_fh=_log_fh)
 
         # train catboost ensemble
-        train_catboost_ensemble(oof_mlp_ind, oof_tabpfn, y, saved_model_id, fast_mode = fast_mode)
+        train_catboost_ensemble(oof_mlp_ind, oof_tabpfn, y, saved_model_id, fast_mode = fast_mode, _log_fh=_log_fh)
+    _log_event(_log_fh, f"{{\"ts\":\"{_now_iso()}\",\"event\":\"finish\",\"ok\":true}}")
+    _write_status(saved_model_id, "READY")
 
 def infer_mlp(test_df: pd.DataFrame,
-              saved_model_id = "best", fast_mode = False
+              saved_model_id = "best", fast_mode = False,
+              _log_fh=None
               ) -> np.ndarray:
     "output oof predictions on the whole train data and save the models"
     N_SPLITS, SEED    = 5, 42
@@ -416,12 +475,14 @@ def infer_mlp(test_df: pd.DataFrame,
             with torch.no_grad():
                 X_test_tensor = torch.FloatTensor(X_test[:,:index_original])
                 test_mlp_ind[:, t] += model(X_test_tensor).squeeze(1).numpy() / N_SPLITS
+        _log_event(_log_fh, f"{{\"ts\":\"{_now_iso()}\",\"stage\":\"mlp_ind_infer\",\"fold\":{fold+1}}}")
 
     return test_mlp_ind
 
 
 def infer_tabpfn(test_df: pd.DataFrame,
-                 saved_model_id = "best", fast_mode = False
+                 saved_model_id = "best", fast_mode = False,
+                 _log_fh=None
                  ) -> np.ndarray:
     torch.set_num_threads(1)
     N_SPLITS = 5
@@ -452,6 +513,7 @@ def infer_tabpfn(test_df: pd.DataFrame,
 
     for fold in range(N_SPLITS):
         print(f"\n🔄 Fold {fold + 1}/{N_SPLITS}")
+        _log_event(_log_fh, f"{{\"ts\":\"{_now_iso()}\",\"stage\":\"tabpfn_infer_fold\",\"fold\":{fold+1}}}")
 
         stage1_test_preds = np.zeros((X_test.shape[0], n_targets))
         print(f"  📊 Stage 1: Inferring individual target models...")
@@ -504,13 +566,14 @@ def infer_tabpfn(test_df: pd.DataFrame,
 
             stage2_test_preds = stage2_model.predict(X_test_stage2_target).flatten()
             test_preds[:, target] += stage2_test_preds / N_SPLITS
+        _log_event(_log_fh, f"{{\"ts\":\"{_now_iso()}\",\"stage\":\"tabpfn_stage2_infer\",\"fold\":{fold+1}}}")
 
 
     return test_preds
 
 def infer_catboost_ensemble(test_predictions_mlp: np.ndarray,
                             test_predictions_tabpfn: np.ndarray,
-                            saved_model_id = "best", fast_mode = False) -> np.ndarray:
+                            saved_model_id = "best", fast_mode = False, _log_fh=None) -> np.ndarray:
     """
     Make predictions using the trained CatBoost ensemble models.
     
@@ -561,25 +624,28 @@ def infer_catboost_ensemble(test_predictions_mlp: np.ndarray,
         final_pred[:, t] = catboost_model.predict(meta_test)
         
         print(f"  Predictions generated for {target_name}")
+        _log_event(_log_fh, f"{{\"ts\":\"{_now_iso()}\",\"stage\":\"catboost_infer\",\"target\":\"{target_name}\"}}")
     
     print(f"\n✅ Generated ensemble predictions for {n_targets} targets")
     print(f"Final prediction shape: {final_pred.shape}")
     
     return final_pred
 
-def infer(test_df: pd.DataFrame, saved_model_id = "best", fast_mode = False, edge_mode = False) -> np.ndarray:
+def infer(test_df: pd.DataFrame, saved_model_id = "best", fast_mode = False, edge_mode = False) -> pd.DataFrame:
     # get mlp preds
-    test_mlp_ind = infer_mlp(test_df.copy(), saved_model_id, fast_mode = fast_mode)
+    _write_status(saved_model_id, "INFERENCING")
+    _log_fh = _open_log(saved_model_id, kind="inference", mode=("edge" if edge_mode else ("fast" if fast_mode else "deep")), clear=True)
+    test_mlp_ind = infer_mlp(test_df.copy(), saved_model_id, fast_mode = fast_mode or edge_mode, _log_fh=_log_fh)
 
     if edge_mode:
         catboost_preds = test_mlp_ind
     
     else:
         # get tabpfn preds
-        test_tabpfn = infer_tabpfn(test_df.copy(), saved_model_id, fast_mode = fast_mode)
+        test_tabpfn = infer_tabpfn(test_df.copy(), saved_model_id, fast_mode = fast_mode, _log_fh=_log_fh)
 
         # get catboost preds
-        catboost_preds = infer_catboost_ensemble(test_mlp_ind, test_tabpfn, saved_model_id, fast_mode = fast_mode)
+        catboost_preds = infer_catboost_ensemble(test_mlp_ind, test_tabpfn, saved_model_id, fast_mode = fast_mode, _log_fh=_log_fh)
 
     # do final clamping
     # Convert numpy array to DataFrame with proper column names
@@ -590,6 +656,8 @@ def infer(test_df: pd.DataFrame, saved_model_id = "best", fast_mode = False, edg
     # Apply clamping
     clamped_preds_df = clamp(catboost_preds_df)
     
+    _log_event(_log_fh, f"{{\"ts\":\"{_now_iso()}\",\"event\":\"finish\",\"ok\":true,\"rows\":{len(clamped_preds_df)} }}")
+    _write_status(saved_model_id, "READY")
     return clamped_preds_df
 
 
