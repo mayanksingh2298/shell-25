@@ -23,6 +23,7 @@ torch-geometric==2.5.3     # meta-pkg; depends on scatter/sparse/cluster
 imbalanced-learn
 tabpfn
 tabpfn-extensions[all]
+tabpfn-extensions[interpretability]
 
 # --- web backend ---
 fastapi>=0.112

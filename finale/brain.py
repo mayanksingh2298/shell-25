@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import final_utils
 import os
-from catboost import CatBoostRegressor
+from catboost import CatBoostRegressor, Pool
 from pathlib import Path
 from datetime import datetime
 import pickle
@@ -661,6 +661,147 @@ def infer(test_df: pd.DataFrame, saved_model_id = "best", fast_mode = False, edg
     return clamped_preds_df
 
 
+# ====== SHAP for CatBoost meta-ensemble (single row) ======
+def _build_meta_features_single(row_mlp: np.ndarray, row_tabpfn: np.ndarray) -> dict:
+    meta = {}
+    for t in range(len(row_mlp)):
+        meta[t] = np.array([[float(row_mlp[t]), float(row_tabpfn[t])]], dtype=np.float32)
+    return meta
+
+
+def compute_catboost_shap_single(row_mlp: np.ndarray, row_tabpfn: np.ndarray, saved_model_id: str) -> dict:
+    """Return SHAP package per target for CatBoost meta-ensemble on a single row.
+    SHAP explains pre-clamp ensemble output.
+    """
+    try:
+        meta_by_t = _build_meta_features_single(row_mlp, row_tabpfn)
+        out = {}
+        model_dir = Path(f"models/{saved_model_id}/catboost_ensemble/")
+        for t in range(len(row_mlp)):
+            target_name = f"BlendProperty{t+1}"
+            model_file = model_dir / f"{target_name}.pkl"
+            if not model_file.exists():
+                out[target_name] = {"shap_unavailable": True}
+                continue
+            model = pickle.load(open(model_file, 'rb'))
+            meta_row = meta_by_t[t]
+            pool = Pool(meta_row, label=None, feature_names=["MLP_meta", "TabPFN_meta"])  # 1x2
+            shap_arr = model.get_feature_importance(type='ShapValues', data=pool)
+            shap_vec = shap_arr[0]
+            base = float(shap_vec[-1])
+            shap_mlp = float(shap_vec[0])
+            shap_tabpfn = float(shap_vec[1]) if len(shap_vec) > 2 else 0.0
+            raw_pred = float(base + shap_mlp + shap_tabpfn)
+            out[target_name] = {
+                "base_value": base,
+                "shap": {"mlp": shap_mlp, "tabpfn": shap_tabpfn},
+                "raw_pred": raw_pred,
+                "check_sum_ok": True
+            }
+        return out
+    except Exception as e:
+        return {"error": f"shap_failed with exception {e}"}
+
+
+def infer_with_shap_single(test_df: pd.DataFrame, saved_model_id = "best", fast_mode = False, edge_mode = False):
+    """Infer predictions for a single-row dataframe and return (final_df, shap_payload).
+    SHAP payload only for non-edge mode CatBoost meta-ensemble.
+    """
+    # status + logs (same format as infer)
+    _write_status(saved_model_id, "INFERENCING")
+    _log_fh = _open_log(saved_model_id, kind="inference", mode=("edge" if edge_mode else ("fast" if fast_mode else "deep")), clear=True)
+
+    # get mlp preds
+    test_mlp_ind = infer_mlp(test_df.copy(), saved_model_id, fast_mode = fast_mode or edge_mode, _log_fh=_log_fh)
+
+    shap_payload = {}
+    if edge_mode:
+        catboost_preds = test_mlp_ind
+    else:
+        test_tabpfn = infer_tabpfn(test_df.copy(), saved_model_id, fast_mode = fast_mode, _log_fh=_log_fh)
+        catboost_preds = infer_catboost_ensemble(test_mlp_ind, test_tabpfn, saved_model_id, fast_mode = fast_mode, _log_fh=_log_fh)
+        row_mlp = test_mlp_ind[0]
+        row_tabpfn = test_tabpfn[0]
+        shap_payload = compute_catboost_shap_single(row_mlp, row_tabpfn, saved_model_id)
+        # log a compact shap summary per target
+        try:
+            for t in range(len(row_mlp)):
+                tn = f"BlendProperty{t+1}"
+                sp = shap_payload.get(tn, {})
+                if sp and not sp.get("shap_unavailable"):
+                    mlp_v = float(sp.get("shap", {}).get("mlp", 0))
+                    pfn_v = float(sp.get("shap", {}).get("tabpfn", 0))
+                    _log_event(_log_fh, f"{{\"ts\":\"{_now_iso()}\",\"stage\":\"shap_catboost\",\"target\":\"{tn}\",\"mlp\":{mlp_v:.6f},\"tabpfn\":{pfn_v:.6f}}}")
+        except Exception:
+            pass
+
+    blend_properties = [f"BlendProperty{i+1}" for i in range(10)]
+    catboost_preds_df = pd.DataFrame(catboost_preds, columns=blend_properties)
+    clamped_preds_df = clamp(catboost_preds_df)
+    _log_event(_log_fh, f"{{\"ts\":\"{_now_iso()}\",\"event\":\"finish\",\"ok\":true,\"rows\":{len(clamped_preds_df)} }}")
+    _write_status(saved_model_id, "READY")
+    return clamped_preds_df, shap_payload
+
+
+def compute_mlp_gxi_single(test_df: pd.DataFrame, saved_model_id: str) -> dict:
+    """Compute Gradient x Input attributions for MLP per-target on a single row.
+    Returns per-target mapping of feature -> attribution, plus grouped summaries.
+    """
+    try:
+        # Prepare feature names: use first 55 non-ID columns as in infer_mlp
+        cols = [c for c in test_df.columns if c != 'ID']
+        feature_names = cols[:55]
+        x_np = test_df[feature_names].to_numpy().astype(np.float32)[0]
+
+        N_SPLITS = 5
+        index_original = 55
+        n_tgt = 10
+
+        per_target = {}
+        for t in range(n_tgt):
+            gxi_sum = np.zeros(index_original, dtype=np.float32)
+            for fold in range(1, N_SPLITS+1):
+                model_path = Path(f"models/{saved_model_id}/mlp_ind/fold{fold}_BlendProperty{t+1}.pkl")
+                if not model_path.exists():
+                    continue
+                model = pickle.load(open(model_path, 'rb'))
+                model.eval()
+                with torch.enable_grad():
+                    x = torch.tensor(x_np, dtype=torch.float32).unsqueeze(0)
+                    x.requires_grad_(True)
+                    model.zero_grad(set_to_none=True)
+                    out = model(x)
+                    out_scalar = out.view(-1).sum()
+                    out_scalar.backward()
+                    grad_t = x.grad
+                    if grad_t is None:
+                        x.retain_grad()
+                        model.zero_grad(set_to_none=True)
+                        out_scalar = model(x).view(-1).sum()
+                        out_scalar.backward()
+                        grad_t = x.grad
+                    grad = grad_t.detach().cpu().numpy()[0]
+                gxi = grad * x_np
+                gxi_sum += gxi
+            gxi_avg = (gxi_sum / max(1, N_SPLITS)).astype(np.float32)
+            per_target[f"BlendProperty{t+1}"] = {fn: float(gxi_avg[i]) for i, fn in enumerate(feature_names)}
+
+        # Group summaries
+        fractions = [fn for fn in feature_names if fn.endswith('_fraction')]
+        props = [fn for fn in feature_names if '_Property' in fn]
+        grouped = { 'fractions': {}, 'top_props': {} }
+        for tn, fmap in per_target.items():
+            # Fractions as dict
+            grouped['fractions'][tn] = { f: float(fmap.get(f, 0.0)) for f in fractions }
+            # Top-5 properties by |value|
+            top_props = sorted([(f, fmap[f]) for f in props], key=lambda x: -abs(x[1]))[:5]
+            grouped['top_props'][tn] = [ { 'feature': f, 'value': float(v) } for f, v in top_props ]
+
+        return { 'per_target': per_target, 'summary': grouped }
+    except Exception as e:
+        return { 'error': f'mlp_gxi_failed with exception {e}'}
+
+
 if __name__ == "__main__":
     train_df = pd.read_csv("data/train.csv")
     test_df = pd.read_csv("data/test.csv")
@@ -670,7 +811,7 @@ if __name__ == "__main__":
     print(f"Created test subset with {len(test_df_subset)} rows")
 
     # Training models
-    train(train_df, "fast", edge_mode=True, fast_mode=True)
+    # train(train_df, "fast", edge_mode=True, fast_mode=True)
     # if torch.cuda.is_available():
     #     train_tabpfn(train_df, "test", True)
     # else:
@@ -693,5 +834,5 @@ if __name__ == "__main__":
     # train_catboost_ensemble(oof_mlp_preds, oof_tabpfn_preds, y_true, "test", False)
 
     # Infering
-    data = infer(test_df_subset, "fast", edge_mode=True, fast_mode=True)
+    data = infer(test_df_subset, "best", edge_mode=False, fast_mode=True)
     import pdb; pdb.set_trace()

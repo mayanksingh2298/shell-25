@@ -630,14 +630,38 @@ async def infer_single_row(model_id: str, mode: str = "fast", payload: Dict[str,
 
     def _run():
         try:
-            preds_df = brain.infer(df, saved_model_id=model_id, fast_mode=flags["fast_mode"], edge_mode=flags["edge_mode"])  # writes logs/status
+            # Use SHAP-enabled single row path
+            preds_df, shap_payload = brain.infer_with_shap_single(df, saved_model_id=model_id, fast_mode=flags["fast_mode"], edge_mode=flags["edge_mode"])  # writes logs/status
             preds_df.to_csv(paths["results"], index=False)
+            # Persist SHAP for frontend to fetch alongside results if needed
+            (paths["root"] / "shap_single.json").write_text(json.dumps(shap_payload))
+            # Always compute MLP Gradient x Input (works in all modes)
+            gxi = brain.compute_mlp_gxi_single(df, saved_model_id=model_id)
+            (paths["root"] / "mlp_gxi_single.json").write_text(json.dumps(gxi))
         except Exception as e:
             paths["status"].write_text(f"READY")
             raise e
 
     asyncio.get_event_loop().run_in_executor(None, _run)
     return {"jobId": _gen_job_id("infer"), "model_id": model_id, "mode": mode}
+
+
+@app.get("/models/{model_id}/shap_single.json")
+async def get_shap_single(model_id: str):
+    paths = _model_paths(model_id)
+    p = paths["root"] / "shap_single.json"
+    if not p.exists():
+        raise HTTPException(status_code=404, detail="shap_single.json not found")
+    return JSONResponse(json.loads(p.read_text()))
+
+
+@app.get("/models/{model_id}/mlp_gxi_single.json")
+async def get_mlp_gxi_single(model_id: str):
+    paths = _model_paths(model_id)
+    p = paths["root"] / "mlp_gxi_single.json"
+    if not p.exists():
+        raise HTTPException(status_code=404, detail="mlp_gxi_single.json not found")
+    return JSONResponse(json.loads(p.read_text()))
 
 
 @app.post("/models/{model_id}/train/cancel")

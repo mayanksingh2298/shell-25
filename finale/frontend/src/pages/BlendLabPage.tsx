@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Card, Button, Input, Label } from '../components/ui'
-import { api } from '../services/api'
+import { api, API_BASE } from '../services/api'
 
 export const BlendLabPage: React.FC = () => {
   const [columns, setColumns] = useState<string[]>([])
@@ -61,6 +61,10 @@ export const BlendLabPage: React.FC = () => {
 
   const [status, setStatus] = useState<any>(null)
   const [preds, setPreds] = useState<Record<string, any> | null>(null)
+  const [shap, setShap] = useState<Record<string, any> | null>(null)
+  const [mlpGxi, setMlpGxi] = useState<any|null>(null)
+  // Single-open accordion: only one target expanded at a time
+  const [openTarget, setOpenTarget] = useState<string | null>(null)
   useEffect(() => {
     let t: any
     if (modelId){
@@ -84,6 +88,14 @@ export const BlendLabPage: React.FC = () => {
           Object.keys(obj).forEach(k => { if (k.startsWith('BlendProperty')) bp[k] = obj[k] })
           setPreds(bp)
         } catch(e){ /* ignore */ }
+        try {
+          const sp = await fetch(`${API_BASE}/models/${modelId}/shap_single.json`).then(r=> r.ok ? r.json() : null)
+          if (sp) setShap(sp)
+        } catch(e){}
+        try {
+          const mg = await fetch(`${API_BASE}/models/${modelId}/mlp_gxi_single.json`).then(r=> r.ok ? r.json() : null)
+          if (mg) setMlpGxi(mg)
+        } catch(e){}
       }
     }
     load()
@@ -150,6 +162,122 @@ export const BlendLabPage: React.FC = () => {
                 <h4 className="font-semibold mb-2">Predicted Blend Properties</h4>
                 <div className="grid grid-cols-2 gap-2 text-sm">
                   {Object.entries(preds).map(([k,v]) => (<div key={k} className="flex items-center justify-between p-2 border border-black/10 rounded"><span>{k}</span><span>{Number(v).toFixed(6)}</span></div>))}
+                </div>
+              </div>
+            )}
+            {shap && (
+              <div className="pt-4">
+                <div className="flex items-center gap-4 text-xs mb-2">
+                  <div className="flex items-center gap-1"><span className="inline-block w-4 h-2 bg-black"/> MLP</div>
+                  <div className="flex items-center gap-1"><span className="inline-block w-4 h-2 bg-gray-500"/> TabPFN</div>
+                  <div className="text-gray-500">Right = push up, Left = push down</div>
+                </div>
+                {(() => {
+                  const entries = Object.keys(shap).filter(k=>k.startsWith('BlendProperty')).map((k) => {
+                    const s = shap![k]
+                    if (!s || s.shap_unavailable) return null
+                    const mlp = Number(s.shap?.mlp || 0)
+                    const pfn = Number(s.shap?.tabpfn || 0)
+                    const mag = Math.abs(mlp) + Math.abs(pfn)
+                    return { key: k, mlp, pfn, mag }
+                  }).filter(Boolean) as Array<{key:string, mlp:number, pfn:number, mag:number}>
+                  if (!entries.length) return <div className="text-xs text-gray-500">No SHAP available</div>
+                  const R = Math.max(...entries.map(e=>e.mag)) || 1
+                  // Sort BlendProperty1..10 in numeric order
+                  const sorted = entries.sort((a,b)=> {
+                    const ai = Number(a.key.replace('BlendProperty','')) || 0
+                    const bi = Number(b.key.replace('BlendProperty','')) || 0
+                    return ai - bi
+                  })
+                  return (
+                    <div className="space-y-3">
+                      {sorted.map(({key, mlp, pfn}) => {
+                        const mlpW = Math.abs(mlp)/R
+                        const pfnW = Math.abs(pfn)/R
+                        const rowH = 14
+                        return (
+                          <div key={key} className="space-y-1">
+                            <div className="flex items-center justify-between text-xs"><span>{key}</span><span>{(mlp>=0?'+':'')+mlp.toFixed(3)} / {(pfn>=0?'+':'')+pfn.toFixed(3)}</span></div>
+                            <div className="relative w-full" style={{height: rowH}}>
+                              {/* zero line */}
+                              <div className="absolute left-1/2 top-0 bottom-0 w-px bg-gray-300" />
+                              {/* MLP bar */}
+                              <div className={`absolute top-0 h-1/2 ${mlp>=0? 'bg-black':'bg-black/30'}`} style={{left: mlp>=0? '50%': `${50 - mlpW*50}%`, width: `${mlpW*50}%`}} title={`MLP ${mlp.toFixed(3)}`}/>
+                              {/* TabPFN bar */}
+                              <div className={`absolute bottom-0 h-1/2 ${pfn>=0? 'bg-gray-500':'bg-gray-200'}`} style={{left: pfn>=0? '50%': `${50 - pfnW*50}%`, width: `${pfnW*50}%`}} title={`TabPFN ${pfn.toFixed(3)}`}/>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )
+                })()}
+              </div>
+            )}
+            {mlpGxi && (
+              <div className="pt-6">
+                <h4 className="font-semibold mb-2">Prediction sensitivity</h4>
+                <div className="text-xs text-gray-500 mb-4">Expand a target to see all fractions and top properties impacts</div>
+                <div className="space-y-3">
+                  {Array.from({length:10}).map((_,i)=>{
+                    const tn = `BlendProperty${i+1}`
+                    const isOpen = openTarget === tn
+                    const toggle = () => setOpenTarget(prev => prev === tn ? null : tn)
+                    // Fractions map (5 entries)
+                    const frMap = (mlpGxi?.summary?.fractions?.[tn]) || (mlpGxi?.fractions?.[tn]) || {}
+                    const frEntries = Object.entries(frMap as Record<string, number>) as Array<[string, number]>
+                    const frMax = Math.max(1e-9, ...frEntries.map(([,v])=> Math.abs(Number(v)||0)))
+                    // Properties list (derive best-5 from any available structure)
+                    let propList: Array<{feature:string, value:number}> = []
+                    const maybeArr = (mlpGxi?.summary?.properties?.[tn]) || (mlpGxi?.summary?.top_props?.[tn]) || []
+                    if (Array.isArray(maybeArr)) {
+                      propList = (maybeArr as Array<any>).map((o)=> ({ feature: String(o.feature ?? o[0] ?? ''), value: Number(o.value ?? o[1] ?? 0)}))
+                    } else if (maybeArr && typeof maybeArr === 'object') {
+                      propList = Object.entries(maybeArr as Record<string, number>).map(([f,v])=> ({feature:f, value:Number(v)}))
+                    }
+                    propList = propList.sort((a,b)=> Math.abs(b.value) - Math.abs(a.value)).slice(0,5)
+                    const propMax = Math.max(1e-9, ...propList.map(p=> Math.abs(p.value)))
+                    return (
+                      <div key={tn} className="border border-black/10 rounded">
+                        <button type="button" onClick={toggle} className="w-full flex items-center justify-between px-4 py-3 text-left">
+                          <span className="font-medium">{tn}</span>
+                          <span className="text-sm text-gray-500">{isOpen? 'Hide' : 'Show'}</span>
+                        </button>
+                        <div className={`transition-all duration-300 ease-in-out overflow-hidden ${isOpen ? 'max-h-[1200px] opacity-100' : 'max-h-0 opacity-0'}`}>
+                          <div className="px-4 pb-4 space-y-6">
+                            <div>
+                              <div className="font-medium mb-2">Fractions impact</div>
+                              <div className="space-y-2">
+                                {frEntries.length ? frEntries.map(([name,val])=>{
+                                  const w = (Math.abs(Number(val)||0) / frMax) * 100
+                                  return (
+                                    <div key={name} className="space-y-1">
+                                      <div className="flex items-center justify-between text-xs"><span>{name}</span><span className="text-gray-500">{(Number(val)>=0?'+':'')+Number(val).toFixed(3)}</span></div>
+                                      <div className="w-full h-2 bg-gray-100 rounded overflow-hidden"><div className="h-2 bg-black" style={{width: w+'%'}}/></div>
+                                    </div>
+                                  )
+                                }) : <div className="text-xs text-gray-500">No fractions attribution available</div>}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="font-medium mb-2">Top properties impact</div>
+                              <div className="space-y-2">
+                                {propList.length ? propList.map(({feature,value})=>{
+                                  const w = (Math.abs(value) / propMax) * 100
+                                  return (
+                                    <div key={feature} className="space-y-1">
+                                      <div className="flex items-center justify-between text-xs"><span>{feature}</span><span className="text-gray-500">{(value>=0?'+':'')+value.toFixed(3)}</span></div>
+                                      <div className="w-full h-2 bg-gray-100 rounded overflow-hidden"><div className="h-2 bg-black" style={{width: w+'%'}}/></div>
+                                    </div>
+                                  )
+                                }) : <div className="text-xs text-gray-500">No property attribution available</div>}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })}
                 </div>
               </div>
             )}
