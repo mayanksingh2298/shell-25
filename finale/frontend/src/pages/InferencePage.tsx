@@ -67,7 +67,9 @@ export const InferencePage: React.FC<InferencePageProps> = ({ startInference }) 
                 ) : (
                   <>
                     <span className="inline-block px-2 py-1 rounded text-xs bg-yellow-500 text-black">{status.data?.status || 'unknown'}</span>
-                    <Button onClick={() => modelId && cancel.mutate(modelId)} disabled={!modelId || cancel.isPending}>Cancel Training</Button>
+                    {status.data?.status === 'TRAINING' && (
+                      <Button onClick={() => modelId && cancel.mutate(modelId)} disabled={!modelId || cancel.isPending}>Cancel Training</Button>
+                    )}
                   </>
                 )}
                 {status.data?.status === 'READY' && (
