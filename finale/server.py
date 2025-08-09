@@ -292,6 +292,19 @@ async def copilot(req: CopilotQuery) -> Dict[str, Any]:
 # ---------------- Data Analysis ----------------
 
 DATA_DIR = Path(__file__).parent / "data"
+CSV_HEADER: Optional[List[str]] = None
+SAMPLES_50: List[Dict[str, Any]] = []
+
+# Preload header and 50 sample rows (first 50 rows) from test.csv
+try:
+    test_csv = DATA_DIR / "test.csv"
+    if test_csv.exists():
+        df_samples = pd.read_csv(test_csv)
+        CSV_HEADER = list(df_samples.columns)
+        SAMPLES_50 = df_samples.head(50).to_dict(orient="records")
+except Exception:
+    CSV_HEADER = None
+    SAMPLES_50 = []
 
 
 def _columns_by_role(df: pd.DataFrame) -> Dict[str, List[str]]:
@@ -439,6 +452,11 @@ async def data_analysis_upload(file: UploadFile = File(...)) -> Dict[str, Any]:
     return _analyze_dataframe(df, ref_df)
 
 
+@app.get("/live-samples")
+async def live_samples() -> Dict[str, Any]:
+    return {"rows": SAMPLES_50, "columns": CSV_HEADER}
+
+
 # ---------------- Model Train/Infer orchestration ----------------
 
 CURRENT_JOB: Optional[Dict[str, Any]] = None
@@ -581,6 +599,43 @@ async def start_model_inference(model_id: str, mode: str = "fast", file: UploadF
             raise e
 
     # Inference can run regardless of CURRENT_JOB
+    asyncio.get_event_loop().run_in_executor(None, _run)
+    return {"jobId": _gen_job_id("infer"), "model_id": model_id, "mode": mode}
+
+
+@app.post("/models/{model_id}/infer/single")
+async def infer_single_row(model_id: str, mode: str = "fast", payload: Dict[str, Any] = None) -> Dict[str, Any]:
+    paths = _model_paths(model_id)
+    status = paths["status"].read_text().strip() if paths["status"].exists() else "READY"
+    if status not in ("READY",):
+        raise HTTPException(status_code=409, detail=f"Model status is {status}; try later")
+    if not payload:
+        raise HTTPException(status_code=400, detail="Missing payload")
+
+    # Build single-row dataframe from payload and required columns
+    if CSV_HEADER is None:
+        raise HTTPException(status_code=500, detail="Server missing CSV header")
+    row = {col: 0 for col in CSV_HEADER}
+    row.update(payload)
+    # Ensure ID set
+    row["ID"] = 0
+    df = pd.DataFrame([row], columns=CSV_HEADER)
+
+    brain = _import_brain()
+    flags = _mode_flags(mode)
+    paths["root"].mkdir(parents=True, exist_ok=True)
+
+    # Save input as CSV for consistency
+    paths["input"].write_text(df.to_csv(index=False))
+
+    def _run():
+        try:
+            preds_df = brain.infer(df, saved_model_id=model_id, fast_mode=flags["fast_mode"], edge_mode=flags["edge_mode"])  # writes logs/status
+            preds_df.to_csv(paths["results"], index=False)
+        except Exception as e:
+            paths["status"].write_text(f"READY")
+            raise e
+
     asyncio.get_event_loop().run_in_executor(None, _run)
     return {"jobId": _gen_job_id("infer"), "model_id": model_id, "mode": mode}
 

@@ -16,6 +16,8 @@ export const api = {
   inferModel: (modelId: string, mode: 'edge'|'fast'|'deep', file: File) => { const fd = new FormData(); fd.append('file', file); return fetch(`${API_BASE}/models/${modelId}/infer/start?mode=${mode}`, { method: 'POST', body: fd }).then((r) => r.json()) },
   downloadResultsUrl: (modelId: string) => `${API_BASE}/models/${modelId}/results.csv`,
   cancelTraining: (modelId: string, del: boolean = true) => fetch(`${API_BASE}/models/${modelId}/train/cancel?delete=${del ? 'true' : 'false'}`, { method: 'POST' }).then((r) => r.json()),
+  liveSamples: () => fetch(`${API_BASE}/live-samples`).then((r)=>r.json()),
+  inferSingle: (modelId: string, mode: 'edge'|'fast'|'deep', row: Record<string, any>) => fetch(`${API_BASE}/models/${modelId}/infer/single?mode=${mode}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(row) }).then((r)=>r.json()),
 }
 
 export { API_BASE }
