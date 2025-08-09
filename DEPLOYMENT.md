@@ -1,5 +1,4 @@
 TODOS:
-- cancel and delete a running training
 - add shap / explainability in catboost, mlp and tabpfn
 - add live blend feature
 - Add LLM copilot to data analysis tab and inference / Live blend tab

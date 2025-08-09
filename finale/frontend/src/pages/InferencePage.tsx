@@ -15,6 +15,7 @@ export const InferencePage: React.FC<InferencePageProps> = ({ startInference }) 
   const models = useQuery({ queryKey: ['models'], queryFn: api.models, refetchInterval: 5000 })
   const status = useQuery({ queryKey: ['model-status', modelId], queryFn: () => api.modelStatus(modelId), enabled: !!modelId, refetchInterval: 2000 })
   const start = useMutation({ mutationFn: (vars: { modelId: string, mode: 'edge'|'fast'|'deep', file: File }) => api.inferModel(vars.modelId, vars.mode, vars.file) })
+  const cancel = useMutation({ mutationFn: (modelId: string) => api.cancelTraining(modelId) })
   return (
     <div className="space-y-6">
       <div><h1 className="text-2xl font-bold">Inference</h1><p className="text-gray-500">Run predictions</p></div>
@@ -64,7 +65,10 @@ export const InferencePage: React.FC<InferencePageProps> = ({ startInference }) 
                 {status.data?.status === 'READY' ? (
                   <span className="inline-block px-2 py-1 rounded text-xs bg-green-600 text-white">READY</span>
                 ) : (
-                  <span className="inline-block px-2 py-1 rounded text-xs bg-yellow-500 text-black">{status.data?.status || 'unknown'}</span>
+                  <>
+                    <span className="inline-block px-2 py-1 rounded text-xs bg-yellow-500 text-black">{status.data?.status || 'unknown'}</span>
+                    <Button onClick={() => modelId && cancel.mutate(modelId)} disabled={!modelId || cancel.isPending}>Cancel Training</Button>
+                  </>
                 )}
                 {status.data?.status === 'READY' && (
                   <a className="text-sm underline" href={api.downloadResultsUrl(modelId)} target="_blank" rel="noreferrer">Download results.csv</a>

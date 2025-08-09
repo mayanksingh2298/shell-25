@@ -14,6 +14,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 import importlib
+import subprocess
+import signal
+import shutil
 from pathlib import Path
 import pandas as pd
 import numpy as np
@@ -468,6 +471,7 @@ def _model_paths(model_id: str) -> Dict[str, Path]:
         "infer_log": root / "inference_logs.jsonl",
         "results": root / "results.csv",
         "input": root / "input.csv",
+        "pid": root / "TRAINING_PID",
     }
 
 
@@ -511,7 +515,6 @@ async def download_results(model_id: str):
 @app.post("/models/{model_id}/train/start")
 async def start_model_training(model_id: str, mode: str = "fast") -> Dict[str, Any]:
     _ensure_free_or_raise()
-    brain = _import_brain()
     flags = _mode_flags(mode)
     paths = _model_paths(model_id)
     paths["root"].mkdir(parents=True, exist_ok=True)
@@ -520,18 +523,33 @@ async def start_model_training(model_id: str, mode: str = "fast") -> Dict[str, A
     global CURRENT_JOB
     CURRENT_JOB = {"type": "training", "model_id": model_id, "mode": mode, "started_at": time.time()}
 
-    def _run():
-        try:
-            train_csv = Path(__file__).parent / "data" / "train.csv"
-            df = pd.read_csv(train_csv)
-            brain.train(df, saved_model_id=model_id, fast_mode=flags["fast_mode"], edge_mode=flags["edge_mode"])  # writes logs/status
-        except Exception as e:
-            paths["status"].write_text(f"READY")
-            global CURRENT_JOB
-            CURRENT_JOB = None
-            raise e
+    # launch separate process so we can cancel it later
+    cmd = [
+        os.environ.get("PYTHON", "python"),
+        "-m",
+        "worker_train",
+        "--model_id", model_id,
+        "--mode", mode,
+    ]
+    proc = subprocess.Popen(cmd, cwd=str(Path(__file__).parent))
+    paths["pid"].write_text(str(proc.pid))
+    CURRENT_JOB["pid"] = proc.pid
 
-    asyncio.get_event_loop().run_in_executor(None, _run)
+    async def _watch():
+        while True:
+            await asyncio.sleep(1.0)
+            ret = proc.poll()
+            if ret is not None:
+                try:
+                    if paths["pid"].exists():
+                        paths["pid"].unlink(missing_ok=True)  # type: ignore
+                except Exception:
+                    pass
+                break
+        global CURRENT_JOB
+        CURRENT_JOB = None
+
+    asyncio.create_task(_watch())
     return {"jobId": _gen_job_id("train"), "model_id": model_id, "mode": mode}
 
 
@@ -565,6 +583,63 @@ async def start_model_inference(model_id: str, mode: str = "fast", file: UploadF
     # Inference can run regardless of CURRENT_JOB
     asyncio.get_event_loop().run_in_executor(None, _run)
     return {"jobId": _gen_job_id("infer"), "model_id": model_id, "mode": mode}
+
+
+@app.post("/models/{model_id}/train/cancel")
+async def cancel_model_training(model_id: str, delete: bool = True) -> Dict[str, Any]:
+    global CURRENT_JOB
+    paths = _model_paths(model_id)
+    pid_text = paths["pid"].read_text().strip() if paths["pid"].exists() else None
+    if pid_text is None and not (CURRENT_JOB and CURRENT_JOB.get("type") == "training" and CURRENT_JOB.get("model_id") == model_id):
+        raise HTTPException(status_code=404, detail="No active training for this model")
+
+    pid = None
+    try:
+        pid = int(pid_text) if pid_text else int(CURRENT_JOB.get("pid"))  # type: ignore
+    except Exception:
+        pid = None
+
+    if pid is not None:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pid = None
+        # wait up to 5 seconds
+        for _ in range(10):
+            await asyncio.sleep(0.5)
+            try:
+                os.kill(pid, 0)  # type: ignore
+                alive = True
+            except Exception:
+                alive = False
+            if not alive:
+                break
+        if pid is not None:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except Exception:
+                pass
+
+    try:
+        paths["status"].write_text("CANCELED")
+        if paths["pid"].exists():
+            paths["pid"].unlink(missing_ok=True)  # type: ignore
+    except Exception:
+        pass
+
+    if delete:
+        try:
+            tomb = paths["root"].with_name(paths["root"].name + ".__del__")
+            if paths["root"].exists():
+                paths["root"].rename(tomb)
+                shutil.rmtree(tomb, ignore_errors=True)
+        except Exception:
+            pass
+
+    if CURRENT_JOB and CURRENT_JOB.get("type") == "training" and CURRENT_JOB.get("model_id") == model_id:
+        CURRENT_JOB = None
+
+    return {"ok": True}
 
 
 if __name__ == "__main__":
