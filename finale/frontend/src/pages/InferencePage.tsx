@@ -36,7 +36,7 @@ export const InferencePage: React.FC<InferencePageProps> = ({ startInference }) 
                 <div className={`flex gap-2 mt-2 flex-wrap ${modeTouched && !mode ? 'ring-2 ring-red-500 rounded border-2 border-red-500 p-1' : ''}`}>
                   {(() => {
                     const model = (models.data?.models || []).find((m:any)=>m.id===modelId)
-                    const modes = (model?.modes_supported || []) as Array<'edge'|'fast'|'deep'>
+                    const modes = ([...(model?.modes_supported || [])] as Array<'edge'|'fast'|'deep'>).sort((a,b)=> ['edge','fast','deep'].indexOf(a) - ['edge','fast','deep'].indexOf(b))
                     return modes.length ? modes.map((m) => (
                       <Button
                         key={m}

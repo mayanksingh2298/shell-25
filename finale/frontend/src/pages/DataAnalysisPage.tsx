@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useRef, useState } from 'react'
 import { useQuery, useMutation } from '@tanstack/react-query'
 import { api } from '../services/api'
 import { Card, Button, Input, Label, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui'
@@ -22,6 +22,7 @@ export const DataAnalysisPage: React.FC = () => {
   const { data, isLoading, refetch } = useQuery({ queryKey: ['da-default'], queryFn: api.dataAnalysisDefault })
   const [file, setFile] = useState<File | null>(null)
   const upload = useMutation({ mutationFn: api.dataAnalysisUpload, onSuccess: () => {} })
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   // Prefer uploaded analysis if present; fall back to default
   const analysis: any = upload.data ?? data
@@ -33,17 +34,38 @@ export const DataAnalysisPage: React.FC = () => {
   const short = (t: string) => t.replace('BlendProperty', 'Prop')
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
+    <div className="space-y-8">
+      <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
+        <div className="space-y-1">
           <h1 className="text-2xl font-bold">Data Analysis</h1>
           <p className="muted">Source: {usingUpload ? 'Uploaded file' : 'finale/data/train.csv'}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-3">
           <Label className="sr-only">Upload CSV</Label>
-          <Input type="file" accept=".csv" onChange={(e) => setFile(e.target.files?.[0] || null)} />
-          <Button onClick={() => file && upload.mutate(file)} disabled={!file || upload.isPending}>{upload.isPending ? 'Analyzing…' : 'Analyze file'}</Button>
-          <Button onClick={() => { upload.reset(); refetch(); }}>
+          <input
+            ref={fileInputRef as any}
+            type="file"
+            accept=".csv"
+            className="hidden"
+            onChange={(e) => setFile(e.target.files?.[0] || null)}
+          />
+          <Button
+            className="whitespace-nowrap"
+            onClick={() => (fileInputRef as any).current?.click()}
+          >
+            Choose CSV
+          </Button>
+          <span
+            className="text-sm text-gray-600 italic cursor-default max-w-[40ch] truncate"
+            title={file?.name || 'No file selected'}
+            aria-live="polite"
+          >
+            {file?.name || 'No file selected'}
+          </span>
+          <Button className="whitespace-nowrap" onClick={() => file && upload.mutate(file)} disabled={!file || upload.isPending}>
+            {upload.isPending ? 'Analyzing…' : 'Analyze file'}
+          </Button>
+          <Button className="whitespace-nowrap" onClick={() => { upload.reset(); refetch(); }}>
             Use default dataset
           </Button>
         </div>

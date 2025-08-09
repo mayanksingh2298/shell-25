@@ -14,9 +14,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ sidebarOpen, setSidebarOpen })
     { name: 'Home', href: '/', icon: HomeIcon },
     { name: 'Data Analysis', href: '/data', icon: BarChart3 },
     { name: 'Models', href: '/models', icon: Brain },
-    { name: 'Training', href: '/training', icon: Cpu },
-    { name: 'Inference', href: '/inference', icon: PlayCircle },
     { name: 'Live Blend', href: '/blend', icon: FlaskConical },
+    { name: 'Inference', href: '/inference', icon: PlayCircle },
+    { name: 'Training', href: '/training', icon: Cpu },
   ]
   return (
     <>

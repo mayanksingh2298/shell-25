@@ -1,5 +1,4 @@
 TODOS:
-- add shap / explainability in catboost, mlp and tabpfn
 - Add LLM copilot to data analysis tab and Live blend tab
 - sexify UI like graphs of losses and progress bar
 - complete ppt

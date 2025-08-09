@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Card, Button, Input, Label } from '../components/ui'
+import { InfoTip } from '../components/InfoTip'
 import { api, API_BASE } from '../services/api'
 
 export const BlendLabPage: React.FC = () => {
@@ -19,12 +20,36 @@ export const BlendLabPage: React.FC = () => {
 
   const fractionKeys = useMemo(() => columns.filter(c=>c.endsWith('_fraction')), [columns])
   const propertyKeys = useMemo(() => columns.filter(c=>c.includes('_Property')), [columns])
+  const propertiesByComponent = useMemo(() => {
+    const by: Record<number, string[]> = {1:[],2:[],3:[],4:[],5:[]}
+    propertyKeys.forEach((k) => {
+      const m = k.match(/^Component(\d+)_Property(\d+)$/)
+      if (m) {
+        const comp = Number(m[1]) as 1|2|3|4|5
+        by[comp].push(k)
+      }
+    })
+    ;([1,2,3,4,5] as const).forEach((comp)=>{
+      by[comp] = by[comp].sort((a,b)=> Number(a.split('_Property')[1]) - Number(b.split('_Property')[1]))
+    })
+    return by
+  }, [propertyKeys])
 
   // initialize with first sample
   useEffect(() => {
     if (columns.length && samples.length && Object.keys(row).length===0){
       const base = { ...samples[0] }
       base['ID'] = 0
+      // Round all numeric inputs to 3 decimals initially
+      columns.forEach((k) => {
+        if (k === 'ID') return
+        const v: any = (base as any)[k]
+        if (typeof v === 'number') {
+          ;(base as any)[k] = Number(v.toFixed(3))
+        } else if (v !== undefined && v !== null && v !== '' && !Number.isNaN(Number(v))) {
+          ;(base as any)[k] = Number(Number(v).toFixed(3))
+        }
+      })
       setRow(base)
     }
   }, [columns, samples])
@@ -52,6 +77,16 @@ export const BlendLabPage: React.FC = () => {
     const idx = Math.floor(Math.random()*Math.min(50, samples.length))
     const base = { ...samples[idx] }
     base['ID'] = 0
+    // Round to 3 decimals for display
+    columns.forEach((k) => {
+      if (k === 'ID') return
+      const v: any = (base as any)[k]
+      if (typeof v === 'number') {
+        ;(base as any)[k] = Number(v.toFixed(3))
+      } else if (v !== undefined && v !== null && v !== '' && !Number.isNaN(Number(v))) {
+        ;(base as any)[k] = Number(Number(v).toFixed(3))
+      }
+    })
     setRow(base)
   }
 
@@ -104,28 +139,47 @@ export const BlendLabPage: React.FC = () => {
   return (
     <div className="space-y-6">
       <div><h1 className="text-2xl font-bold">Live Blend</h1><p className="text-gray-500">Single-row inference with manual inputs</p></div>
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 gap-6">
         <Card className="p-6 space-y-4">
-          <div className="flex items-center justify-between"><h3 className="text-lg font-semibold">Fractions</h3><Button onClick={randomizeFromSamples}>Randomize</Button></div>
-          {fractionKeys.map((k, idx) => (
-            <div key={k} className="space-y-1">
-              <Label>{k}</Label>
-              <input type="range" min={0} max={1} step={0.01} value={row[k] ?? 0} onChange={(e)=> normalizeFractions(k, parseFloat(e.target.value))} />
-              <div className="text-xs muted">{Number(row[k]||0).toFixed(2)}</div>
-            </div>
-          ))}
-          <h3 className="text-lg font-semibold mt-4">Component Properties</h3>
-          <div className="grid grid-cols-2 gap-3">
-            {propertyKeys.map((k) => (
-              <div key={k} className="space-y-1">
-                <Label>{k}</Label>
-                <Input type="number" value={row[k] ?? ''} onChange={(e)=> setRow(prev=>({...prev, [k]: e.target.value}))} />
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2"><h3 className="text-lg font-semibold">Manual Inputs</h3><InfoTip text={'Set the 5 component fractions (sum=1) and 10 properties for each component. Use Randomize to load a sample from test data.'} /></div>
+            <Button onClick={randomizeFromSamples}>Randomize</Button>
+          </div>
+          <div className="grid grid-cols-1 gap-4">
+            <div>
+              <div className="font-medium mb-2 flex items-center gap-2">Component Fractions <InfoTip text={'Slide to set the mixture fractions. The 5th adjusts so total remains 1. Values are normalized.'} /></div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+                {fractionKeys.map((k) => (
+                  <div key={k} className="space-y-1">
+                    <Label>{k}</Label>
+                    <input type="range" min={0} max={1} step={0.01} value={row[k] ?? 0} onChange={(e)=> normalizeFractions(k, parseFloat(e.target.value))} />
+                    <div className="text-xs muted">{Number(row[k]||0).toFixed(3)}</div>
+                  </div>
+                ))}
               </div>
-            ))}
+            </div>
+            <div>
+              <div className="font-medium mb-2 flex items-center gap-2">Component Properties <InfoTip text={'Enter the ten normalized properties for each component. Inputs snap to 3 decimals.'} /></div>
+              <div className="space-y-4">
+                {([1,2,3,4,5] as const).map((comp)=> (
+                  <div key={comp} className="space-y-2">
+                    <div className="text-sm font-medium">Component {comp}</div>
+                    <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-3">
+                      {propertiesByComponent[comp].map((k, idx) => (
+                        <div key={k} className="space-y-1">
+                          <Label className="truncate" title={k}>{`Property ${idx+1}`}</Label>
+                          <Input type="number" step={0.001} value={row[k] ?? ''} onChange={(e)=> setRow(prev=>({...prev, [k]: e.target.value}))} onBlur={(e)=> setRow(prev=>({...prev, [k]: Number(Number(e.target.value||0).toFixed(3))}))} />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         </Card>
         <Card className="p-6 space-y-4">
-          <h3 className="text-lg font-semibold">Run</h3>
+          <div className="flex items-center gap-2"><h3 className="text-lg font-semibold">Run</h3><InfoTip text={'Pick a trained model and mode, then run inference for this single row. Status and logs stream below.'} /></div>
           <div className="space-y-3">
             <div>
               <Label>Model</Label>
@@ -140,7 +194,7 @@ export const BlendLabPage: React.FC = () => {
                 <div className={`flex gap-2 mt-2 flex-wrap ${modeTouched && !mode ? 'ring-2 ring-red-500 rounded border-2 border-red-500 p-1' : ''}`}>
                   {(() => {
                     const m = (modelsQuery.data?.models || []).find((x:any)=> x.id===modelId)
-                    const modes = (m?.modes_supported || []) as Array<'edge'|'fast'|'deep'>
+                    const modes = ([...(m?.modes_supported || [])] as Array<'edge'|'fast'|'deep'>).sort((a,b)=> ['edge','fast','deep'].indexOf(a) - ['edge','fast','deep'].indexOf(b))
                     return modes.length ? modes.map((mm) => (
                       <Button key={mm} className={`${mode===mm ? '!bg-black !text-white !border-black' : 'bg-white text-black border border-black/20'} rounded`} onClick={() => { setMode(mm); setModeTouched(true) }}>{mm}</Button>
                     )) : <div className="text-xs muted">No supported modes detected</div>
@@ -159,66 +213,65 @@ export const BlendLabPage: React.FC = () => {
             <div className="text-xs font-mono whitespace-pre-wrap bg-gray-50 p-3 rounded h-64 overflow-auto">{[...(status?.logs?.inference || [])].join('\n') || 'No logs yet'}</div>
             {preds && (
               <div className="pt-4">
-                <h4 className="font-semibold mb-2">Predicted Blend Properties</h4>
-                <div className="grid grid-cols-2 gap-2 text-sm">
-                  {Object.entries(preds).map(([k,v]) => (<div key={k} className="flex items-center justify-between p-2 border border-black/10 rounded"><span>{k}</span><span>{Number(v).toFixed(6)}</span></div>))}
+                <div className="flex items-center gap-2 mb-2"><h4 className="font-semibold">Predicted Blend Properties</h4><InfoTip text={'Model outputs for BlendProperty1–10. Values are shown to 3 decimals.'} /></div>
+                <div className="grid grid-cols-2 md:grid-cols-5 gap-2 text-sm">
+                  {Object.entries(preds)
+                    .sort((a,b)=> Number(a[0].replace('BlendProperty','')) - Number(b[0].replace('BlendProperty','')))
+                    .map(([k,v]) => (
+                      <div key={k} className="flex items-center justify-between p-2 border border-black/10 rounded"><span>{k}</span><span>{Number(v).toFixed(3)}</span></div>
+                    ))}
                 </div>
               </div>
             )}
-            {shap && (
-              <div className="pt-4">
-                <div className="flex items-center gap-4 text-xs mb-2">
-                  <div className="flex items-center gap-1"><span className="inline-block w-4 h-2 bg-black"/> MLP</div>
-                  <div className="flex items-center gap-1"><span className="inline-block w-4 h-2 bg-gray-500"/> TabPFN</div>
-                  <div className="text-gray-500">Right = push up, Left = push down</div>
-                </div>
-                {(() => {
-                  const entries = Object.keys(shap).filter(k=>k.startsWith('BlendProperty')).map((k) => {
-                    const s = shap![k]
-                    if (!s || s.shap_unavailable) return null
-                    const mlp = Number(s.shap?.mlp || 0)
-                    const pfn = Number(s.shap?.tabpfn || 0)
-                    const mag = Math.abs(mlp) + Math.abs(pfn)
-                    return { key: k, mlp, pfn, mag }
-                  }).filter(Boolean) as Array<{key:string, mlp:number, pfn:number, mag:number}>
-                  if (!entries.length) return <div className="text-xs text-gray-500">No SHAP available</div>
-                  const R = Math.max(...entries.map(e=>e.mag)) || 1
-                  // Sort BlendProperty1..10 in numeric order
-                  const sorted = entries.sort((a,b)=> {
-                    const ai = Number(a.key.replace('BlendProperty','')) || 0
-                    const bi = Number(b.key.replace('BlendProperty','')) || 0
-                    return ai - bi
-                  })
-                  return (
-                    <div className="space-y-3">
-                      {sorted.map(({key, mlp, pfn}) => {
-                        const mlpW = Math.abs(mlp)/R
-                        const pfnW = Math.abs(pfn)/R
-                        const rowH = 14
-                        return (
-                          <div key={key} className="space-y-1">
-                            <div className="flex items-center justify-between text-xs"><span>{key}</span><span>{(mlp>=0?'+':'')+mlp.toFixed(3)} / {(pfn>=0?'+':'')+pfn.toFixed(3)}</span></div>
-                            <div className="relative w-full" style={{height: rowH}}>
-                              {/* zero line */}
-                              <div className="absolute left-1/2 top-0 bottom-0 w-px bg-gray-300" />
-                              {/* MLP bar */}
-                              <div className={`absolute top-0 h-1/2 ${mlp>=0? 'bg-black':'bg-black/30'}`} style={{left: mlp>=0? '50%': `${50 - mlpW*50}%`, width: `${mlpW*50}%`}} title={`MLP ${mlp.toFixed(3)}`}/>
-                              {/* TabPFN bar */}
-                              <div className={`absolute bottom-0 h-1/2 ${pfn>=0? 'bg-gray-500':'bg-gray-200'}`} style={{left: pfn>=0? '50%': `${50 - pfnW*50}%`, width: `${pfnW*50}%`}} title={`TabPFN ${pfn.toFixed(3)}`}/>
-                            </div>
-                          </div>
-                        )
-                      })}
+            {(shap || mlpGxi) && (
+              <div className="pt-6 grid grid-cols-1 lg:grid-cols-2 gap-6">
+                {shap && (
+                  <div>
+                    <div className="flex items-center gap-2 mb-2"><h4 className="font-semibold">CatBoost contributions</h4><InfoTip text={'For each target, see how MLP (black) and TabPFN (gray) meta-features push the CatBoost ensemble prediction up or down.'} /></div>
+                    <div className="flex items-center gap-4 text-xs mb-2">
+                      <div className="flex items-center gap-1"><span className="inline-block w-4 h-2 bg-black"/> MLP</div>
+                      <div className="flex items-center gap-1"><span className="inline-block w-4 h-2 bg-gray-500"/> TabPFN</div>
+                      <div className="text-gray-500">Right = push up, Left = push down</div>
                     </div>
-                  )
-                })()}
-              </div>
-            )}
-            {mlpGxi && (
-              <div className="pt-6">
-                <h4 className="font-semibold mb-2">Prediction sensitivity</h4>
-                <div className="text-xs text-gray-500 mb-4">Expand a target to see all fractions and top properties impacts</div>
-                <div className="space-y-3">
+                    {(() => {
+                      const entries = Object.keys(shap).filter(k=>k.startsWith('BlendProperty')).map((k) => {
+                        const s = shap![k]
+                        if (!s || s.shap_unavailable) return null
+                        const mlp = Number(s.shap?.mlp || 0)
+                        const pfn = Number(s.shap?.tabpfn || 0)
+                        const mag = Math.abs(mlp) + Math.abs(pfn)
+                        return { key: k, mlp, pfn, mag }
+                      }).filter(Boolean) as Array<{key:string, mlp:number, pfn:number, mag:number}>
+                      if (!entries.length) return <div className="text-xs text-gray-500">Only available for fast and deep modes</div>
+                      const R = Math.max(...entries.map(e=>e.mag)) || 1
+                      const sorted = entries.sort((a,b)=> Number(a.key.replace('BlendProperty','')) - Number(b.key.replace('BlendProperty','')))
+                      return (
+                        <div className="space-y-3">
+                          {sorted.map(({key, mlp, pfn}) => {
+                            const mlpW = Math.abs(mlp)/R
+                            const pfnW = Math.abs(pfn)/R
+                            const rowH = 14
+                            return (
+                              <div key={key} className="space-y-1">
+                                <div className="flex items-center justify-between text-xs"><span>{key}</span><span>{(mlp>=0?'+':'')+mlp.toFixed(3)} / {(pfn>=0?'+':'')+pfn.toFixed(3)}</span></div>
+                                <div className="relative w-full" style={{height: rowH}}>
+                                  <div className="absolute left-1/2 top-0 bottom-0 w-px bg-gray-300" />
+                                  <div className={`absolute top-0 h-1/2 ${mlp>=0? 'bg-black':'bg-black/30'}`} style={{left: mlp>=0? '50%': `${50 - mlpW*50}%`, width: `${mlpW*50}%`}} title={`MLP ${mlp.toFixed(3)}`}/>
+                                  <div className={`absolute bottom-0 h-1/2 ${pfn>=0? 'bg-gray-500':'bg-gray-200'}`} style={{left: pfn>=0? '50%': `${50 - pfnW*50}%`, width: `${pfnW*50}%`}} title={`TabPFN ${pfn.toFixed(3)}`}/>
+                                </div>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )
+                    })()}
+                  </div>
+                )}
+                {mlpGxi && (
+                  <div>
+                    <div className="flex items-center gap-2 mb-2"><h4 className="font-semibold">Prediction sensitivity</h4><InfoTip text={'Gradient × Input reveals which fractions and properties most affect each target for this row.'} /></div>
+                    <div className="text-xs text-gray-500 mb-4">Expand a target to see all fractions and top properties impacts</div>
+                    <div className="space-y-3">
                   {Array.from({length:10}).map((_,i)=>{
                     const tn = `BlendProperty${i+1}`
                     const isOpen = openTarget === tn
@@ -278,7 +331,9 @@ export const BlendLabPage: React.FC = () => {
                       </div>
                     )
                   })}
-                </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
