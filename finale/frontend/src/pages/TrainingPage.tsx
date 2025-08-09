@@ -28,7 +28,13 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({ startTraining }) => 
             <Label>Mode</Label>
             <div className={`flex gap-2 mt-2 flex-wrap ${modeTouched && !mode ? 'ring-2 ring-red-500 rounded' : ''}`}>
               {(['edge','fast','deep'] as const).map((m) => (
-                <Button key={m} className={`bg-white text-black border-2 ${mode===m ? 'border-black' : 'border-black/20'}`} onClick={() => { setMode(m); setModeTouched(true) }}>{m}</Button>
+                <Button
+                  key={m}
+                  className={`${mode===m ? '!bg-black !text-white !border-black' : 'bg-white text-black border border-black/20'} rounded`}
+                  onClick={() => { setMode(m); setModeTouched(true) }}
+                >
+                  {m}
+                </Button>
               ))}
             </div>
             {modeTouched && !mode && (<div className="text-xs text-red-600 mt-1">Please select a mode</div>)}

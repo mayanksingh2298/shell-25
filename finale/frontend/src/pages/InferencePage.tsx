@@ -37,7 +37,13 @@ export const InferencePage: React.FC<InferencePageProps> = ({ startInference }) 
                     const model = (models.data?.models || []).find((m:any)=>m.id===modelId)
                     const modes = (model?.modes_supported || []) as Array<'edge'|'fast'|'deep'>
                     return modes.length ? modes.map((m) => (
-                      <Button key={m} className={`bg-white text-black border-2 ${mode===m?'border-black':'border-black/20'}`} onClick={() => { setMode(m); setModeTouched(true) }}>{m}</Button>
+                      <Button
+                        key={m}
+                        className={`${mode===m ? '!bg-black !text-white !border-black' : 'bg-white text-black border border-black/20'} rounded`}
+                        onClick={() => { setMode(m); setModeTouched(true) }}
+                      >
+                        {m}
+                      </Button>
                     )) : <div className="text-xs muted">No supported modes detected</div>
                   })()}
                 </div>
@@ -53,7 +59,17 @@ export const InferencePage: React.FC<InferencePageProps> = ({ startInference }) 
           <h3 className="text-lg font-semibold mb-4">Status & Logs</h3>
           {modelId ? (
             <>
-              <div className="flex items-center gap-2 mb-2"><div className="text-sm">Status:</div><Badge>{status.data?.status || 'unknown'}</Badge><a className="text-sm underline" href={api.downloadResultsUrl(modelId)} target="_blank" rel="noreferrer">Download results.csv</a></div>
+              <div className="flex items-center gap-2 mb-2">
+                <div className="text-sm">Status:</div>
+                {status.data?.status === 'READY' ? (
+                  <span className="inline-block px-2 py-1 rounded text-xs bg-green-600 text-white">READY</span>
+                ) : (
+                  <span className="inline-block px-2 py-1 rounded text-xs bg-yellow-500 text-black">{status.data?.status || 'unknown'}</span>
+                )}
+                {status.data?.status === 'READY' && (
+                  <a className="text-sm underline" href={api.downloadResultsUrl(modelId)} target="_blank" rel="noreferrer">Download results.csv</a>
+                )}
+              </div>
               <div className="text-xs font-mono whitespace-pre-wrap bg-gray-50 p-3 rounded h-64 overflow-auto">{[...(status.data?.logs?.inference || [])].join('\n') || 'No logs yet'}</div>
               <div className="text-xs font-mono whitespace-pre-wrap bg-gray-50 p-3 rounded h-64 overflow-auto mt-3">{[...(status.data?.logs?.training || [])].join('\n') || 'Training logs'}</div>
             </>

@@ -1,29 +1,14 @@
 TODOS:
-- add live blend feature
+- cancel and delete a running training
 - add shap / explainability in catboost, mlp and tabpfn
+- add live blend feature
 - Add LLM copilot to data analysis tab and inference / Live blend tab
+- sexify UI like graphs of losses and progress bar
 - complete ppt
-- sexify UI like graphs of losses
-
-
-# Ideas for application
-- run at a100 gpu
-- deploy at: bobtheblender.fit
-- should have a demo video playing.
-- should have a link that shows the pptx
-- simple how to and architecture diagram with a link to complete ppt for mode details
-- the final model should be saved already for easy inference
-- ability to train a custom model.
-- ability to do inference using whichever model.
-    - fast inference with only 1 fold
-    - Live “Blend Lab”: change the fraction of input and see the new result instantly
-    - Confidence ribbons
-    - Interactive SHAP heat-map per row: Hovering explains which base component drove each property—rarely shown in hackathons
-    - LLM integration: “What happens if I cut Component-C by 5 %?” — answers in plain English with charts.
-- ability to import and export csv
-- somehow how can we run this on an edge device
-    - fast mode: only uses mlp for edge devices
-
+- make demo
+- deploy
+- add model architecture on home page
+- update how tos on home page
 
 # Ideas for ppt
 - should have a link to demo video
