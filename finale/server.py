@@ -134,7 +134,329 @@ class TrainingStartRequest(BaseModel):
 class ReportGenerateRequest(BaseModel):
     kind: str = "batch"
     ref: Optional[str] = None
+# ---- Data Analysis Chat (LLM) ----
 
+class ChatMessage(BaseModel):
+    role: str
+    content: str
+
+
+class DataAnalysisChatRequest(BaseModel):
+    analysis: Dict[str, Any]
+    messages: List[ChatMessage] = Field(default_factory=list)
+    model: Optional[str] = None  # Azure OpenAI deployment name (if omitted, will use env)
+
+
+def _build_data_analysis_system_prompt(analysis: Dict[str, Any]) -> str:
+    stats = analysis.get("stats", {})
+    fractions = stats.get("fractions", [])
+    targets = stats.get("targets", [])
+    missing_pct = stats.get("missing_pct")
+
+    # Summarize target-target correlations (top +/- pairs)
+    tgt_corr = analysis.get("targets_corr", [])
+    # Build symmetric map and keep upper-triangle unique pairs
+    uniq_pairs: List[Dict[str, Any]] = []
+    seen = set()
+    for c in tgt_corr:
+        a, b = c.get("row"), c.get("col")
+        if a == b:
+            continue
+        key = tuple(sorted([a, b]))
+        if key in seen:
+            continue
+        seen.add(key)
+        uniq_pairs.append({"a": key[0], "b": key[1], "value": float(c.get("value", 0.0))})
+    top_pos = sorted([p for p in uniq_pairs if p["value"] >= 0], key=lambda x: -x["value"])[:10]
+    top_neg = sorted([p for p in uniq_pairs if p["value"] < 0], key=lambda x: x["value"])[:10]
+
+    # Baseline difficulty (MAPE)
+    baseline_mape = analysis.get("baseline_mape", {})
+    hardest = sorted(baseline_mape.items(), key=lambda kv: -kv[1])[:10]
+    easiest = sorted(baseline_mape.items(), key=lambda kv: kv[1])[:10]
+
+    # Top correlated features per target (limit per target)
+    tfeat = analysis.get("top_feature_corr", {})
+
+    # Clamping info
+    clamp_impact = analysis.get("clamp_impact", {})
+
+    # Drift vs reference
+    drift = analysis.get("drift")
+
+    def fmt_pct(x: Optional[float]) -> str:
+        try:
+            return f"{float(x) * 100:.2f}%"
+        except Exception:
+            return "n/a"
+
+    # Compose a compact, structured system prompt
+    lines: List[str] = []
+    lines.append("You are a data analysis copilot for the Blend Lab Data Analysis page.")
+    lines.append("Use ONLY the provided context to answer questions.")
+    lines.append("Style: be very friendly and easy to understand, avoid jargon, do not use markdown, and keep answers concise and to the point.")
+    lines.append("If a user asks for something not present, explain the limitation and suggest what is available.")
+    lines.append("")
+    lines.append("[Dataset Summary]")
+    lines.append(f"Rows: {stats.get('num_rows', 'n/a')} | Columns: {stats.get('num_columns', 'n/a')} | Missing%: {fmt_pct(missing_pct)}")
+    lines.append(f"Targets ({len(targets)}): {', '.join(targets) if targets else 'n/a'}")
+    lines.append(f"Fractions ({len(fractions)}): {', '.join(fractions) if fractions else 'n/a'}")
+    lines.append("")
+    lines.append("[Target Correlation Matrix]")
+    if top_pos:
+        lines.append("Top positive correlations:")
+        for p in top_pos:
+            lines.append(f"- {p['a']} vs {p['b']}: r={p['value']:.3f}")
+    if top_neg:
+        lines.append("Top negative correlations:")
+        for p in top_neg:
+            lines.append(f"- {p['a']} vs {p['b']}: r={p['value']:.3f}")
+    if not (top_pos or top_neg):
+        lines.append("No target correlations available.")
+    lines.append("")
+    lines.append("[Baseline Difficulty (Ridge 3-fold MAPE)]")
+    if hardest:
+        lines.append("Hardest targets (higher MAPE):")
+        for k, v in hardest:
+            lines.append(f"- {k}: MAPE={v:.4f}")
+    if easiest:
+        lines.append("Easiest targets (lower MAPE):")
+        for k, v in easiest:
+            lines.append(f"- {k}: MAPE={v:.4f}")
+    lines.append("")
+    lines.append("[Top Correlated Features per Target]")
+    if tfeat:
+        for t, rows in list(tfeat.items())[:10]:
+            take = rows[:5]
+            if not take:
+                continue
+            items = ", ".join([f"{r.get('feature')}: |r|={float(r.get('corr', 0.0)):.3f}" for r in take])
+            lines.append(f"- {t}: {items}")
+    else:
+        lines.append("No feature correlations available.")
+    lines.append("")
+    lines.append("[Clamping Proximity]")
+    if clamp_impact:
+        for t in targets:
+            if t in clamp_impact:
+                lines.append(f"- {t}: share below clamp threshold ≈ {fmt_pct(clamp_impact.get(t, 0.0))}")
+    else:
+        lines.append("No clamping info available.")
+    lines.append("")
+    lines.append("[Distribution Notes]")
+    lines.append("Histogram data for component fractions and targets is available (bins + counts). Use it to discuss distribution shape qualitatively (e.g., skewed, multi-modal) upon request.")
+    lines.append("")
+    lines.append("[Drift vs Default Train]")
+    if drift:
+        for d in drift[:15]:
+            lines.append(f"- {d.get('feature')}: KS={float(d.get('ks', 0.0)):.4f}")
+    else:
+        lines.append("No drift analysis available for this dataset.")
+    lines.append("")
+    lines.append("Guidelines: Be concise and friendly, explain terms (correlation, MAPE, KS) in simple words when needed, no markdown, and tie explanations to practical actions.")
+
+    return "\n".join(lines)
+
+
+def _get_azure_client():
+    try:
+        from openai import AzureOpenAI  # local import to avoid hard dependency at import time
+    except Exception as e:
+        raise HTTPException(status_code=500, detail="Azure OpenAI SDK is not installed. Please add 'openai' to requirements.")
+    api_key = os.environ.get("AZURE_OPENAI_API_KEY","")
+    endpoint = os.environ.get("AZURE_OPENAI_ENDPOINT","https://ai-mayanksingh22987947ai826255956475.cognitiveservices.azure.com")
+    api_version = os.environ.get("AZURE_OPENAI_API_VERSION", "2024-12-01-preview")
+    if not api_key or not endpoint:
+        raise HTTPException(status_code=500, detail="Azure OpenAI is not configured (missing env vars)")
+    return AzureOpenAI(api_key=api_key, azure_endpoint=endpoint, api_version=api_version)
+
+
+@app.post("/data-analysis/chat")
+async def data_analysis_chat(req: DataAnalysisChatRequest) -> Dict[str, Any]:
+    system_prompt = _build_data_analysis_system_prompt(req.analysis)
+    # Assemble messages: system + prior chat
+    messages: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
+    # Coerce and filter incoming messages to avoid empty items arriving from clients
+    sanitized: List[Dict[str, str]] = []
+    for m in (req.messages or []):
+        role = m.role if m.role in ("system", "user", "assistant") else "user"
+        content = m.content
+        if not isinstance(content, str):
+            try:
+                content = json.dumps(content, ensure_ascii=False)
+            except Exception:
+                content = ""
+        content = (content or "").strip()
+        if content:
+            sanitized.append({"role": role, "content": content})
+    # Keep only a reasonable window of chat history
+    if len(sanitized) > 24:
+        sanitized = sanitized[-24:]
+    messages.extend(sanitized)
+
+    # Call Azure OpenAI
+    try:
+        client = _get_azure_client()
+        deployment = req.model or os.environ.get("AZURE_OPENAI_DEPLOYMENT", "gpt-4.1")
+        resp = client.chat.completions.create(model=deployment, messages=messages)
+        if not (resp and getattr(resp, "choices", None)):
+            return {"message": {"role": "assistant", "content": "Sorry, I could not generate a response right now."}}
+        text = resp.choices[0].message.content
+        return {"message": {"role": "assistant", "content": text or ""}}
+    except HTTPException:
+        raise
+    except Exception as e:
+        # Log internally in a real app
+        return {"message": {"role": "assistant", "content": "LLM call failed. Please try again later."}, "error": str(e)}
+
+
+# ---- Live Blend Chat (LLM) ----
+
+class LiveBlendChatRequest(BaseModel):
+    row: Dict[str, Any]
+    predictions: Optional[Dict[str, Any]] = None
+    shap: Optional[Dict[str, Any]] = None
+    mlp_gxi: Optional[Dict[str, Any]] = None
+    messages: List[ChatMessage] = Field(default_factory=list)
+    model: Optional[str] = None
+
+
+def _build_live_blend_system_prompt(row: Dict[str, Any], predictions: Optional[Dict[str, Any]], shap: Optional[Dict[str, Any]], mlp_gxi: Optional[Dict[str, Any]]) -> str:
+    # Inputs summary
+    frac_items = sorted([(k, row.get(k)) for k in row.keys() if k.endswith("_fraction")], key=lambda kv: kv[0])
+    # Show first 12 properties for brevity
+    prop_items = [(k, row.get(k)) for k in row.keys() if "_Property" in k]
+    try:
+        prop_items.sort(key=lambda kv: (int(kv[0].split("_Property")[-1]), kv[0]))
+    except Exception:
+        prop_items.sort(key=lambda kv: kv[0])
+    prop_items = prop_items[:12]
+
+    # Predictions summary
+    preds_items: List[tuple] = []
+    if predictions:
+        preds_items = sorted([(k, predictions.get(k)) for k in predictions.keys() if str(k).startswith("BlendProperty")], key=lambda kv: int(str(kv[0]).replace("BlendProperty", "")))
+
+    # SHAP summary (MLP/TabPFN contributions per target)
+    shap_lines: List[str] = []
+    if shap:
+        for tn in sorted([k for k in shap.keys() if str(k).startswith("BlendProperty")], key=lambda s: int(str(s).replace("BlendProperty", ""))):
+            s = shap.get(tn) or {}
+            sv = s.get("shap") or {}
+            mlp = sv.get("mlp")
+            pfn = sv.get("tabpfn")
+            if mlp is None and pfn is None:
+                continue
+            line = f"- {tn}: MLP={float(mlp):.3f} | TabPFN={float(pfn):.3f}" if (mlp is not None and pfn is not None) else f"- {tn}: contributions available"
+            shap_lines.append(line)
+
+    # Gradient x Input summary for fractions and top properties per target
+    gxi_lines: List[str] = []
+    if mlp_gxi:
+        summary = (mlp_gxi.get("summary") or {})
+        fr = summary.get("fractions") or (mlp_gxi.get("fractions") or {})
+        props = summary.get("properties") or summary.get("top_props") or {}
+        for i in range(1, 11):
+            tn = f"BlendProperty{i}"
+            fr_map = fr.get(tn) or {}
+            if isinstance(fr_map, dict) and fr_map:
+                top_fr = sorted(fr_map.items(), key=lambda kv: -abs(float(kv[1] or 0)))[:3]
+                fr_txt = ", ".join([f"{k}={(float(v)>=0 and '+' or '')+format(float(v), '.3f')}" for k, v in top_fr])
+            else:
+                fr_txt = "n/a"
+            prop_list: List[tuple] = []
+            p = props.get(tn)
+            if isinstance(p, list):
+                for o in p:
+                    if isinstance(o, dict) and "feature" in o:
+                        prop_list.append((str(o.get("feature")), float(o.get("value") or 0)))
+                    elif isinstance(o, (list, tuple)) and len(o) >= 2:
+                        prop_list.append((str(o[0]), float(o[1] or 0)))
+            elif isinstance(p, dict):
+                prop_list.extend([(str(k), float(v or 0)) for k, v in p.items()])
+            prop_list = sorted(prop_list, key=lambda kv: -abs(kv[1]))[:3]
+            props_txt = ", ".join([f"{k}={(v>=0 and '+' or '')+format(v, '.3f')}" for k, v in prop_list]) if prop_list else "n/a"
+            gxi_lines.append(f"- {tn}: Fractions: {fr_txt} | Properties: {props_txt}")
+
+    lines: List[str] = []
+    lines.append("You are a data copilot for the Live Blend page, helping non-technical users interpret a single prediction.")
+    lines.append("Use ONLY the provided context.")
+    lines.append("Style: be very friendly and easy to understand, avoid jargon, do not use markdown, and keep answers concise and to the point.")
+    lines.append("")
+    lines.append("[Manual Inputs]")
+    if frac_items:
+        lines.append("Fractions:")
+        for k, v in frac_items:
+            try:
+                lines.append(f"- {k}: {float(v):.3f}")
+            except Exception:
+                lines.append(f"- {k}: {v}")
+    if prop_items:
+        lines.append("Some component properties:")
+        for k, v in prop_items:
+            try:
+                lines.append(f"- {k}: {float(v):.3f}")
+            except Exception:
+                lines.append(f"- {k}: {v}")
+    lines.append("")
+    lines.append("[Predictions]")
+    if preds_items:
+        for k, v in preds_items:
+            try:
+                lines.append(f"- {k}: {float(v):.3f}")
+            except Exception:
+                lines.append(f"- {k}: {v}")
+    else:
+        lines.append("No predictions available.")
+    lines.append("")
+    lines.append("[Explainability]")
+    if shap_lines:
+        lines.append("CatBoost contributions (aggregated):")
+        lines.extend(shap_lines)
+    else:
+        lines.append("CatBoost contributions: n/a")
+    if gxi_lines:
+        lines.append("Gradient × Input (top impacts):")
+        lines.extend(gxi_lines)
+    else:
+        lines.append("Gradient × Input: n/a")
+    lines.append("")
+    lines.append("Guidelines: Explain which inputs drive which predictions and how to adjust fractions/properties to move a target in simple words, no markdown, friendly and to the point.")
+    return "\n".join(lines)
+
+
+@app.post("/live-blend/chat")
+async def live_blend_chat(req: LiveBlendChatRequest) -> Dict[str, Any]:
+    system_prompt = _build_live_blend_system_prompt(req.row or {}, req.predictions, req.shap, req.mlp_gxi)
+    messages: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
+    sanitized: List[Dict[str, str]] = []
+    for m in (req.messages or []):
+        role = m.role if m.role in ("system", "user", "assistant") else "user"
+        content = m.content
+        if not isinstance(content, str):
+            try:
+                content = json.dumps(content, ensure_ascii=False)
+            except Exception:
+                content = ""
+        content = (content or "").strip()
+        if content:
+            sanitized.append({"role": role, "content": content})
+    if len(sanitized) > 24:
+        sanitized = sanitized[-24:]
+    messages.extend(sanitized)
+
+    try:
+        client = _get_azure_client()
+        deployment = req.model or os.environ.get("AZURE_OPENAI_DEPLOYMENT", "gpt-4.1")
+        resp = client.chat.completions.create(model=deployment, messages=messages)
+        if not (resp and getattr(resp, "choices", None)):
+            return {"message": {"role": "assistant", "content": "Sorry, I could not generate a response right now."}}
+        text = resp.choices[0].message.content
+        return {"message": {"role": "assistant", "content": text or ""}}
+    except HTTPException:
+        raise
+    except Exception as e:
+        return {"message": {"role": "assistant", "content": "LLM call failed. Please try again later."}, "error": str(e)}
 
 # ---- Routes ----
 

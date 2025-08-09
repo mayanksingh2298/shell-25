@@ -24,6 +24,46 @@ export const DataAnalysisPage: React.FC = () => {
   const upload = useMutation({ mutationFn: api.dataAnalysisUpload, onSuccess: () => {} })
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
+  // Local demo chat state (to be wired to LLM later)
+  const [chatInput, setChatInput] = useState('')
+  const [chatPending, setChatPending] = useState(false)
+  const [chatMessages, setChatMessages] = useState<Array<{ role: 'user' | 'assistant'; content: string }>>([
+    { role: 'assistant', content: 'Hi! This is a demo chat. Ask me about the data on this page.' },
+  ])
+
+  const handleChatSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const text = chatInput.trim()
+    if (!text) return
+    // Build the outgoing history deterministically from current state
+    const outgoingHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [
+      ...chatMessages,
+      { role: 'user', content: text },
+    ]
+    // Optimistically reflect on UI
+    setChatMessages(outgoingHistory)
+    setChatInput('')
+    setChatPending(true)
+    try {
+      const payload: any = { analysis, messages: outgoingHistory }
+      const res = await api.dataAnalysisChat(payload)
+      const reply: string = res?.message?.content || 'I could not generate a response right now.'
+      setChatMessages((m) => [...m, { role: 'assistant', content: reply }])
+    } catch (_err) {
+      // Fallback dummy response
+      setChatMessages((m) => [
+        ...m,
+        {
+          role: 'assistant',
+          content:
+            'Thanks! (demo fallback) Soon, this chat will use the analysis context here to explain correlations, difficulty (MAPE), distributions and drift in simple terms.',
+        },
+      ])
+    } finally {
+      setChatPending(false)
+    }
+  }
+
   // Prefer uploaded analysis if present; fall back to default
   const analysis: any = upload.data ?? data
   const stats = analysis?.stats || {}
@@ -34,7 +74,7 @@ export const DataAnalysisPage: React.FC = () => {
   const short = (t: string) => t.replace('BlendProperty', 'Prop')
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-8 xl:pr-[380px]">
       <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
         <div className="space-y-1">
           <h1 className="text-2xl font-bold">Data Analysis</h1>
@@ -195,6 +235,36 @@ export const DataAnalysisPage: React.FC = () => {
           </Table>
         </Card>
       )}
+      {/* Right-side floating chat panel (demo). Hidden on small screens; does not affect layout. */}
+      <div className="hidden xl:block fixed right-4 top-24 bottom-6 w-[360px] z-30">
+        <Card className="h-full flex flex-col shadow-lg">
+          <div className="p-3 border-b">
+            <div className="text-sm font-semibold">Data Chat (demo)</div>
+            <div className="text-xs text-gray-500">Ask questions about the analysis</div>
+          </div>
+          <div className="flex-1 overflow-auto p-3 space-y-2">
+            {chatMessages.map((m, i) => (
+              <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                <div
+                  className={`px-3 py-2 rounded max-w-[80%] text-sm ${
+                    m.role === 'user' ? 'bg-black text-white' : 'bg-gray-100 text-black'
+                  }`}
+                >
+                  {m.content}
+                </div>
+              </div>
+            ))}
+          </div>
+          <form onSubmit={handleChatSubmit} className="p-3 border-t flex items-center gap-2">
+            <Input
+              value={chatInput}
+              onChange={(e) => setChatInput(e.target.value)}
+              placeholder="Type your question..."
+            />
+            <Button type="submit" disabled={!chatInput.trim() || chatPending}>{chatPending ? 'Sending…' : 'Send'}</Button>
+          </form>
+        </Card>
+      </div>
     </div>
   )
 }

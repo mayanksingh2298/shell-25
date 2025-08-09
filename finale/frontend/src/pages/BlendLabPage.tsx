@@ -98,6 +98,44 @@ export const BlendLabPage: React.FC = () => {
   const [preds, setPreds] = useState<Record<string, any> | null>(null)
   const [shap, setShap] = useState<Record<string, any> | null>(null)
   const [mlpGxi, setMlpGxi] = useState<any|null>(null)
+  // Chat state (only active once predictions arrive)
+  const [chatInput, setChatInput] = useState('')
+  const [chatPending, setChatPending] = useState(false)
+  const [chatMessages, setChatMessages] = useState<Array<{ role: 'user' | 'assistant'; content: string }>>([
+    { role: 'assistant', content: 'Live Blend chat ready once predictions are available. Ask how to move targets or what drives them.' },
+  ])
+
+  const canChat = Boolean(preds)
+
+  const handleChatSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!canChat) return
+    const text = chatInput.trim()
+    if (!text) return
+    const outgoingHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [...chatMessages, { role: 'user' as const, content: text }]
+    setChatMessages(outgoingHistory)
+    setChatInput('')
+    setChatPending(true)
+    try {
+      const payload = {
+        row,
+        predictions: preds,
+        shap,
+        mlp_gxi: mlpGxi,
+        messages: outgoingHistory.map((m) => ({ role: m.role, content: m.content })),
+      }
+      const res = await api.liveBlendChat(payload)
+      const reply: string = res?.message?.content || 'I could not generate a response right now.'
+      setChatMessages((m) => [...m, { role: 'assistant', content: reply }])
+    } catch (_err) {
+      setChatMessages((m) => [
+        ...m,
+        { role: 'assistant', content: 'Demo fallback: once predictions are available, I can explain which inputs drive targets and how to adjust fractions/properties.' },
+      ])
+    } finally {
+      setChatPending(false)
+    }
+  }
   // Single-open accordion: only one target expanded at a time
   const [openTarget, setOpenTarget] = useState<string | null>(null)
   useEffect(() => {
@@ -137,7 +175,7 @@ export const BlendLabPage: React.FC = () => {
   }, [status, modelId])
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 xl:pr-[380px]">
       <div><h1 className="text-2xl font-bold">Live Blend</h1><p className="text-gray-500">Single-row inference with manual inputs</p></div>
       <div className="grid grid-cols-1 gap-6">
         <Card className="p-6 space-y-4">
@@ -337,6 +375,26 @@ export const BlendLabPage: React.FC = () => {
               </div>
             )}
           </div>
+        </Card>
+      </div>
+      {/* Right-side floating chat panel, enabled only when predictions are present */}
+      <div className="hidden xl:block fixed right-4 top-24 bottom-6 w-[360px] z-30">
+        <Card className="h-full flex flex-col shadow-lg">
+          <div className="p-3 border-b">
+            <div className="text-sm font-semibold">Live Blend Chat</div>
+            <div className="text-xs text-gray-500">Ask about this row’s predictions and drivers</div>
+          </div>
+          <div className="flex-1 overflow-auto p-3 space-y-2">
+            {chatMessages.map((m, i) => (
+              <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                <div className={`px-3 py-2 rounded max-w-[80%] text-sm ${m.role === 'user' ? 'bg-black text-white' : 'bg-gray-100 text-black'}`}>{m.content}</div>
+              </div>
+            ))}
+          </div>
+          <form onSubmit={handleChatSubmit} className="p-3 border-t flex items-center gap-2">
+            <Input value={chatInput} onChange={(e) => setChatInput(e.target.value)} placeholder={canChat ? 'Type your question...' : 'Run model to enable chat'} disabled={!canChat} />
+            <Button type="submit" disabled={!canChat || !chatInput.trim() || chatPending}>{chatPending ? 'Sending…' : 'Send'}</Button>
+          </form>
         </Card>
       </div>
     </div>
