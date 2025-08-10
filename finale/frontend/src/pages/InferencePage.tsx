@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Card, Button, Input, Label, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Badge } from '../components/ui'
+import { ProgressLive } from '../components/ProgressLive'
 import { PredictionsTable } from './shared/PredictionsTable'
 import { api } from '../services/api'
 
@@ -76,6 +77,7 @@ export const InferencePage: React.FC<InferencePageProps> = ({ startInference }) 
                   <a className="text-sm underline" href={api.downloadResultsUrl(modelId)} target="_blank" rel="noreferrer">Download results.csv</a>
                 )}
               </div>
+              <ProgressLive lines={status.data?.logs?.inference} busy={status.data?.status !== 'READY'} className="mb-2" idleText="Waiting for inference…" />
               <div className="text-xs font-mono whitespace-pre-wrap bg-gray-50 p-3 rounded h-64 overflow-auto">{[...(status.data?.logs?.inference || [])].join('\n') || 'No logs yet'}</div>
               <div className="text-xs font-mono whitespace-pre-wrap bg-gray-50 p-3 rounded h-64 overflow-auto mt-3">{[...(status.data?.logs?.training || [])].join('\n') || 'Training logs'}</div>
             </>

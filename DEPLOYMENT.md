@@ -1,10 +1,9 @@
 TODOS:
-- Add LLM copilot to data analysis tab and Live blend tab
-- sexify UI like graphs of losses and progress bar
+- final UI sexify
+- add model architecture on home page
 - complete ppt
 - make demo
 - deploy
-- add model architecture on home page
 - update how tos on home page
 
 # Ideas for ppt

@@ -9,6 +9,7 @@ import pickle
 import torch
 from tqdm import tqdm
 from sklearn.metrics import mean_absolute_percentage_error
+import json
 
 def _now_iso() -> str:
     return datetime.utcnow().isoformat() + "Z"
@@ -54,6 +55,24 @@ def _log_event(fh, payload: str) -> None:
     except Exception:
         pass
 
+
+def _log_progress(fh, title: str, progress: int, total: int) -> None:
+    """Emit a JSONL progress event with required keys for frontend progress bars.
+    Always includes a timestamp for ordering, but the frontend can rely on
+    the latest event containing at least {title, progress, total}.
+    """
+    try:
+        payload = {
+            "ts": _now_iso(),
+            "title": title,
+            "progress": int(progress),
+            "total": int(total),
+        }
+        if fh is not None:
+            fh.write(json.dumps(payload) + "\n")
+            fh.flush()
+    except Exception:
+        pass
 
 def clamp(preds: pd.DataFrame, ) -> pd.DataFrame:
     return final_utils.clamp(preds)
@@ -111,9 +130,12 @@ def train_catboost_ensemble(oof_predictions_mlp: np.ndarray,
     iterations = 5000 if fast_mode else 20000
     
     # Train a CatBoost model for each target
+    _log_progress(_log_fh, "Training CatBoost", 0, n_targets)
     for t in range(n_targets):
         target_name = f"BlendProperty{t+1}"
         print(f"Training CatBoost for {target_name}...")
+        _log_event(_log_fh, f"{{\"ts\":\"{_now_iso()}\",\"stage\":\"catboost\",\"target\":\"{target_name}\",\"progress\":{t+1},\"total\":{n_targets} }}")
+        _log_progress(_log_fh, f"Training CatBoost", t+1, n_targets)
         
         # Stack OOF predictions from MLP and TabPFN for this target
         meta_train = np.column_stack([
@@ -185,9 +207,11 @@ def train_tabpfn(train_data: pd.DataFrame,
     oof_preds = np.zeros_like(y)
     kf = final_utils.DistributionAwareCV(stratify_col=f'Component5_fraction',)
 
+    _log_progress(_log_fh, "Training TabPFN - Folds", 0, N_SPLITS)
     for fold, (train_idx, val_idx) in enumerate(tqdm(kf.split(X, y, train_df), desc="Cross-Validation", total=N_SPLITS)):
         print(f"\n🔄 Fold {fold + 1}/{N_SPLITS}")
         _log_event(_log_fh, f"{{\"ts\":\"{_now_iso()}\",\"stage\":\"tabpfn_fold\",\"fold\":{fold+1}}}")
+        _log_progress(_log_fh, f"Training TabPFN - Fold {fold+1}/{N_SPLITS}", 0, 2 * n_targets)
         X_train_fold, X_val_fold = X[train_idx], X[val_idx]
         y_train_fold, y_val_fold = y[train_idx], y[val_idx]
 
@@ -207,6 +231,7 @@ def train_tabpfn(train_data: pd.DataFrame,
             # if target not in [2,6,7,8]:
             #     continue
             print(f"    Target {target + 1}/{n_targets}")
+            _log_progress(_log_fh, f"Training TabPFN Stage 1 - Fold {fold+1}/{N_SPLITS}", target + 1, n_targets)
             
             # Prepare target data
             y_train_fold_target = y_train_fold[:, target].reshape(-1, 1)
@@ -268,6 +293,7 @@ def train_tabpfn(train_data: pd.DataFrame,
             # if target not in [2,6,7,8]:
             #     continue
             print(f"    Target {target + 1}/{n_targets}")
+            _log_progress(_log_fh, f"Training TabPFN Stage 2 - Fold {fold+1}/{N_SPLITS}", target + 1, n_targets)
             
             # Prepare target data
             y_train_fold_target = y_train_fold[:, target].reshape(-1, 1)
@@ -329,6 +355,9 @@ def train_tabpfn(train_data: pd.DataFrame,
         del stage1_train_preds, stage1_val_preds
         del X_train_stage2, X_val_stage2
 
+        # Update per-fold progress (count each stage as half of the fold work)
+        _log_progress(_log_fh, "Training TabPFN - Folds", fold + 1, N_SPLITS)
+
 
     return oof_preds
 
@@ -359,12 +388,14 @@ def train_mlp(train_data: pd.DataFrame,
         patience = 100
 
     kf = final_utils.DistributionAwareCV(stratify_col=f'Component5_fraction',)
+    _log_progress(_log_fh, "Training MLP - Folds", 0, N_SPLITS)
     for fold, (tr_idx, val_idx) in tqdm(enumerate(kf.split(X, y, train_df), 1), total=N_SPLITS, desc="Outer CV"):
         X_tr, X_val = X[tr_idx], X[val_idx]
         X_tr_orig, X_val_orig = X_orig[tr_idx], X_orig[val_idx]
         
         y_tr, y_val = y[tr_idx], y[val_idx]
         for t in tqdm(range(n_tgt), total=n_tgt, desc="Targets", leave=False):
+            _log_progress(_log_fh, f"MLP Targets (Fold {fold}/{N_SPLITS})", t + 1, n_tgt)
             og_default_params = {
                 'hidden_sizes':[64,],
                 'dropout':0.1,
@@ -376,14 +407,20 @@ def train_mlp(train_data: pd.DataFrame,
             # Train custom MLP with appropriate loss function
             X_tr_mlp = X_tr[:,:index_original]
             X_val_mlp = X_val[:,:index_original]
-            model = final_utils.train_custom_mlp(X_tr_mlp, y_tr[:, t], X_val_mlp, y_val[:, t], device='cpu', verbose=False, 
-                                 epochs=epochs,
-                                 patience=patience,
-                                 hidden_sizes=best_params_['hidden_sizes'], 
-                                 dropout=best_params_['dropout'], 
-                                 lr=best_params_['lr'], 
-                                 weight_decay=best_params_['weight_decay'], 
-                                 use_weights_in_loss=best_params_['use_weights_in_loss'],
+            def _epoch_cb(ep_now: int, ep_total: int, train_loss: float, val_mape: float):
+                title = f"MLP Epoch (Fold {fold}/{N_SPLITS}, Target {t+1}/{n_tgt})"
+                _log_progress(_log_fh, title, ep_now, ep_total)
+            model = final_utils.train_custom_mlp(
+                                X_tr_mlp, y_tr[:, t], X_val_mlp, y_val[:, t], device='cpu', verbose=False,
+                                epochs=epochs,
+                                patience=patience,
+                                hidden_sizes=best_params_['hidden_sizes'],
+                                dropout=best_params_['dropout'],
+                                lr=best_params_['lr'],
+                                weight_decay=best_params_['weight_decay'],
+                                use_weights_in_loss=best_params_['use_weights_in_loss'],
+                                epoch_progress_cb=_epoch_cb,
+                                epoch_progress_every=200,
                             )
             # Make predictions
             model.eval()
@@ -406,6 +443,7 @@ def train_mlp(train_data: pd.DataFrame,
             with open(model_file, 'wb') as f:
                 pickle.dump(model, f)
             print(f" > mlp ind model saved to {model_file}")
+        _log_progress(_log_fh, "Training MLP - Folds", fold, N_SPLITS)
     return oof_mlp_ind
                 
                 
@@ -430,6 +468,7 @@ def train(train_data: pd.DataFrame, saved_model_id = "best", fast_mode = False, 
         # train catboost ensemble
         train_catboost_ensemble(oof_mlp_ind, oof_tabpfn, y, saved_model_id, fast_mode = fast_mode, _log_fh=_log_fh)
     _log_event(_log_fh, f"{{\"ts\":\"{_now_iso()}\",\"event\":\"finish\",\"ok\":true}}")
+    _log_progress(_log_fh, "Training", 1, 1)
     _write_status(saved_model_id, "READY")
 
 def infer_mlp(test_df: pd.DataFrame,
@@ -466,8 +505,10 @@ def infer_mlp(test_df: pd.DataFrame,
     n_tgt   = 10
     test_mlp_ind = np.zeros((n_test,  n_tgt))
 
+    _log_progress(_log_fh, "Infer MLP - Folds", 0, N_SPLITS)
     for fold in range(N_SPLITS):
         for t in tqdm(range(n_tgt), total=n_tgt, desc="Targets", leave=False):
+            _log_progress(_log_fh, f"Infer MLP Targets (Fold {fold+1}/{N_SPLITS})", t + 1, n_tgt)
             
             model = pickle.load(open(f"models/{saved_model_id}/mlp_ind/fold{fold+1}_BlendProperty{t+1}.pkl", "rb"))
             # Make predictions
@@ -476,6 +517,7 @@ def infer_mlp(test_df: pd.DataFrame,
                 X_test_tensor = torch.FloatTensor(X_test[:,:index_original])
                 test_mlp_ind[:, t] += model(X_test_tensor).squeeze(1).numpy() / N_SPLITS
         _log_event(_log_fh, f"{{\"ts\":\"{_now_iso()}\",\"stage\":\"mlp_ind_infer\",\"fold\":{fold+1}}}")
+        _log_progress(_log_fh, "Infer MLP - Folds", fold + 1, N_SPLITS)
 
     return test_mlp_ind
 
@@ -511,6 +553,7 @@ def infer_tabpfn(test_df: pd.DataFrame,
 
     test_preds = np.zeros((X_test.shape[0], n_targets))
 
+    _log_progress(_log_fh, "Infer TabPFN - Folds", 0, N_SPLITS)
     for fold in range(N_SPLITS):
         print(f"\n🔄 Fold {fold + 1}/{N_SPLITS}")
         _log_event(_log_fh, f"{{\"ts\":\"{_now_iso()}\",\"stage\":\"tabpfn_infer_fold\",\"fold\":{fold+1}}}")
@@ -520,6 +563,7 @@ def infer_tabpfn(test_df: pd.DataFrame,
         
         for target in range(n_targets):
             print(f"    Target {target + 1}/{n_targets}")
+            _log_progress(_log_fh, f"Infer TabPFN Stage 1 (Fold {fold+1} / {N_SPLITS})", target + 1, n_targets)
             
             # Prepare target data
             # y_train_fold_target = y_train_fold[:, target].reshape(-1, 1)
@@ -553,6 +597,7 @@ def infer_tabpfn(test_df: pd.DataFrame,
             # if target not in [2,6,7,8]:
             #     continue
             print(f"    Target {target + 1}/{n_targets}")
+            _log_progress(_log_fh, f"Infer TabPFN Stage 2 (Fold {fold+1} / {N_SPLITS})", target + 1, n_targets)
             
             # Include all Stage 1 predictions
             if target==4:
@@ -567,6 +612,7 @@ def infer_tabpfn(test_df: pd.DataFrame,
             stage2_test_preds = stage2_model.predict(X_test_stage2_target).flatten()
             test_preds[:, target] += stage2_test_preds / N_SPLITS
         _log_event(_log_fh, f"{{\"ts\":\"{_now_iso()}\",\"stage\":\"tabpfn_stage2_infer\",\"fold\":{fold+1}}}")
+        _log_progress(_log_fh, "Infer TabPFN - Folds", fold + 1, N_SPLITS)
 
 
     return test_preds
@@ -601,6 +647,7 @@ def infer_catboost_ensemble(test_predictions_mlp: np.ndarray,
     final_pred = np.zeros((n_test, n_targets))
     
     # Load models and make predictions for each target
+    _log_progress(_log_fh, "Infer CatBoost", 0, n_targets)
     for t in range(n_targets):
         target_name = f"BlendProperty{t+1}"
         model_file = model_dir / f"{target_name}.pkl"
@@ -625,6 +672,7 @@ def infer_catboost_ensemble(test_predictions_mlp: np.ndarray,
         
         print(f"  Predictions generated for {target_name}")
         _log_event(_log_fh, f"{{\"ts\":\"{_now_iso()}\",\"stage\":\"catboost_infer\",\"target\":\"{target_name}\"}}")
+        _log_progress(_log_fh, "Infer CatBoost", t + 1, n_targets)
     
     print(f"\n✅ Generated ensemble predictions for {n_targets} targets")
     print(f"Final prediction shape: {final_pred.shape}")
@@ -657,6 +705,7 @@ def infer(test_df: pd.DataFrame, saved_model_id = "best", fast_mode = False, edg
     clamped_preds_df = clamp(catboost_preds_df)
     
     _log_event(_log_fh, f"{{\"ts\":\"{_now_iso()}\",\"event\":\"finish\",\"ok\":true,\"rows\":{len(clamped_preds_df)} }}")
+    _log_progress(_log_fh, "Inference", 1, 1)
     _write_status(saved_model_id, "READY")
     return clamped_preds_df
 
@@ -739,6 +788,7 @@ def infer_with_shap_single(test_df: pd.DataFrame, saved_model_id = "best", fast_
     catboost_preds_df = pd.DataFrame(catboost_preds, columns=blend_properties)
     clamped_preds_df = clamp(catboost_preds_df)
     _log_event(_log_fh, f"{{\"ts\":\"{_now_iso()}\",\"event\":\"finish\",\"ok\":true,\"rows\":{len(clamped_preds_df)} }}")
+    _log_progress(_log_fh, "Inference (single)", 1, 1)
     _write_status(saved_model_id, "READY")
     return clamped_preds_df, shap_payload
 

@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Card, Progress, Button, Label } from '../components/ui'
+import { ProgressLive } from '../components/ProgressLive'
 import { api } from '../services/api'
 
 interface TrainingPageProps { startTraining: (cfg: any) => Promise<any> }
@@ -41,7 +42,17 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({ startTraining }) => 
           </div>
           <Button onClick={() => { setModeTouched(true); if (!modelId) return; if (existingModelIds.includes(modelId)) { alert('A model with this name already exists. Please choose a different name.'); return; } if (modelId && mode) start.mutate({ modelId, mode: mode as any }) }} disabled={!modelId || start.isPending}>{start.isPending ? 'Queued…' : 'Start Training'}</Button>
         </Card>
-        <Card className="p-6"><h3 className="text-lg font-semibold mb-4">Training Logs</h3><div className="space-y-4"><div className="flex items-center justify-between"><span className="text-sm text-gray-500">Model status: {status.data?.status || '—'}</span>{status.data?.status === 'TRAINING' && (<Button onClick={() => modelId && cancel.mutate(modelId)} disabled={!modelId || cancel.isPending}>Cancel Training</Button>)}</div><div className="text-xs font-mono whitespace-pre-wrap bg-gray-50 p-3 rounded h-96 overflow-auto">{[...(status.data?.logs?.training || [])].join('\n') || 'No logs yet'}</div></div></Card>
+        <Card className="p-6">
+          <h3 className="text-lg font-semibold mb-4">Training Logs</h3>
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <span className="text-sm text-gray-500">Model status: {status.data?.status || '—'}</span>
+              {status.data?.status === 'TRAINING' && (<Button onClick={() => modelId && cancel.mutate(modelId)} disabled={!modelId || cancel.isPending}>Cancel Training</Button>)}
+            </div>
+            <ProgressLive lines={status.data?.logs?.training} busy={status.data?.status === 'TRAINING'} className="mb-2" idleText="Preparing training…" />
+            <div className="text-xs font-mono whitespace-pre-wrap bg-gray-50 p-3 rounded h-96 overflow-auto">{[...(status.data?.logs?.training || [])].join('\n') || 'No logs yet'}</div>
+          </div>
+        </Card>
       </div>
     </div>
   )

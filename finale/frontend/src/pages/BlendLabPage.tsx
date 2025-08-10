@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Card, Button, Input, Label } from '../components/ui'
+import { ProgressLive } from '../components/ProgressLive'
 import { InfoTip } from '../components/InfoTip'
 import { api, API_BASE } from '../services/api'
 
@@ -248,6 +249,7 @@ export const BlendLabPage: React.FC = () => {
               <div className="text-sm">Status:</div>
               {status?.status === 'READY' ? (<span className="inline-block px-2 py-1 rounded text-xs bg-green-600 text-white">READY</span>) : (<span className="inline-block px-2 py-1 rounded text-xs bg-yellow-500 text-black">{status?.status||'unknown'}</span>)}
             </div>
+            <ProgressLive lines={status?.logs?.inference} busy={status?.status !== 'READY'} className="mb-2" idleText="Running single-row inference…" />
             <div className="text-xs font-mono whitespace-pre-wrap bg-gray-50 p-3 rounded h-64 overflow-auto">{[...(status?.logs?.inference || [])].join('\n') || 'No logs yet'}</div>
             {preds && (
               <div className="pt-4">

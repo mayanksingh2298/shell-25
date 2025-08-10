@@ -190,7 +190,23 @@ class DistributionAwareCV:
                 yield np.sort(train_idx_full), np.sort(val_idx_full)
 
 
-def train_custom_mlp(X_train, y_train, X_val, y_val, use_weights_in_loss=True, device='cpu', epochs=10000, patience=5000, verbose=False, hidden_sizes=None, dropout=None, lr=None, weight_decay=None):
+def train_custom_mlp(
+    X_train,
+    y_train,
+    X_val,
+    y_val,
+    use_weights_in_loss=True,
+    device='cpu',
+    epochs=10000,
+    patience=5000,
+    verbose=False,
+    hidden_sizes=None,
+    dropout=None,
+    lr=None,
+    weight_decay=None,
+    epoch_progress_cb=None,
+    epoch_progress_every: int = 200,
+):
     if hidden_sizes==None:
         hidden_sizes = [64,]
     if dropout==None:
@@ -328,6 +344,13 @@ def train_custom_mlp(X_train, y_train, X_val, y_val, use_weights_in_loss=True, d
             val_loss = mean_absolute_percentage_error(y_val_tensor, val_pred.to("cpu"))
             if epoch%50==0 and verbose:
                 print(f"Epoch: {epoch} (Best: {best_epoch}), train_loss: {train_loss}, train_mape: {train_mape}, val_mape: {val_loss}")
+        # Progress callback every epoch_progress_every epochs and on last epoch
+        try:
+            if epoch_progress_cb is not None and (epoch % max(1, epoch_progress_every) == (max(1, epoch_progress_every) - 1) or epoch == epochs - 1):
+                # Report 1-indexed epoch in progress
+                epoch_progress_cb(int(epoch + 1), int(epochs), float(train_loss), float(val_loss))
+        except Exception:
+            pass
         
         if val_loss < best_val_loss:
             # import pdb;pdb.set_trace()
