@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react'
+import React, { useRef, useState, useEffect } from 'react'
 import { useQuery, useMutation } from '@tanstack/react-query'
 import { api } from '../services/api'
 import { Card, Button, Input, Label, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui'
@@ -23,22 +23,23 @@ export const DataAnalysisPage: React.FC = () => {
   const [file, setFile] = useState<File | null>(null)
   const upload = useMutation({ mutationFn: api.dataAnalysisUpload, onSuccess: () => {} })
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const messagesEndRef = useRef<HTMLDivElement | null>(null)
 
-  // Local demo chat state (to be wired to LLM later)
+  // Chat state for data analysis assistant
   const [chatInput, setChatInput] = useState('')
   const [chatPending, setChatPending] = useState(false)
-  const [chatMessages, setChatMessages] = useState<Array<{ role: 'user' | 'assistant'; content: string }>>([
-    { role: 'assistant', content: 'Hi! This is a demo chat. Ask me about the data on this page.' },
+  const [chatMessages, setChatMessages] = useState<Array<{ role: 'user' | 'assistant'; content: string; timestamp?: Date }>>([
+    { role: 'assistant', content: 'Hello! I\'m your data analysis assistant. I can help you understand correlations, difficulty metrics, distributions, and insights from your dataset. What would you like to know?', timestamp: new Date() },
   ])
 
   const handleChatSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     const text = chatInput.trim()
-    if (!text) return
+    if (!text || text.length > 300) return
     // Build the outgoing history deterministically from current state
-    const outgoingHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [
+    const outgoingHistory: Array<{ role: 'user' | 'assistant'; content: string; timestamp?: Date }> = [
       ...chatMessages,
-      { role: 'user', content: text },
+      { role: 'user', content: text, timestamp: new Date() },
     ]
     // Optimistically reflect on UI
     setChatMessages(outgoingHistory)
@@ -48,15 +49,15 @@ export const DataAnalysisPage: React.FC = () => {
       const payload: any = { analysis, messages: outgoingHistory }
       const res = await api.dataAnalysisChat(payload)
       const reply: string = res?.message?.content || 'I could not generate a response right now.'
-      setChatMessages((m) => [...m, { role: 'assistant', content: reply }])
+      setChatMessages((m) => [...m, { role: 'assistant', content: reply, timestamp: new Date() }])
     } catch (_err) {
-      // Fallback dummy response
+      // Fallback response
       setChatMessages((m) => [
         ...m,
         {
           role: 'assistant',
-          content:
-            'Thanks! (demo fallback) Soon, this chat will use the analysis context here to explain correlations, difficulty (MAPE), distributions and drift in simple terms.',
+          content: 'I\'m sorry, I\'m having trouble connecting right now. Please try again in a moment, or refresh the page if the issue persists.',
+          timestamp: new Date()
         },
       ])
     } finally {
@@ -72,6 +73,11 @@ export const DataAnalysisPage: React.FC = () => {
   const usingUpload = Boolean(upload.data)
 
   const short = (t: string) => t.replace('BlendProperty', 'Prop')
+
+  // Auto-scroll to bottom when new messages arrive
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [chatMessages, chatPending])
 
   return (
     <div className="space-y-8 xl:pr-[380px]">
@@ -235,34 +241,97 @@ export const DataAnalysisPage: React.FC = () => {
           </Table>
         </Card>
       )}
-      {/* Right-side floating chat panel (demo). Hidden on small screens; does not affect layout. */}
-      <div className="hidden xl:block fixed right-4 top-24 bottom-6 w-[360px] z-30">
-        <Card className="h-full flex flex-col shadow-lg">
-          <div className="p-3 border-b">
-            <div className="text-sm font-semibold">Data Chat (demo)</div>
-            <div className="text-xs text-gray-500">Ask questions about the analysis</div>
+      {/* Right-side floating chat panel - Data Analysis Assistant */}
+      <div className="hidden xl:block fixed right-4 top-20 bottom-4 w-[380px] z-30">
+        <Card className="h-full flex flex-col shadow-xl border-gray-200">
+          {/* Header */}
+          <div className="p-4 border-b bg-gradient-to-r from-gray-50 to-white">
+            <div className="flex items-center gap-2 mb-1">
+              <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
+              <div className="text-base font-semibold text-gray-800">Data Analysis Assistant</div>
+            </div>
+            <div className="text-xs text-gray-600">Ask questions about patterns, correlations, and insights</div>
           </div>
-          <div className="flex-1 overflow-auto p-3 space-y-2">
+          
+          {/* Messages area */}
+          <div className="flex-1 overflow-auto p-4 space-y-3 bg-gray-50/30">
             {chatMessages.map((m, i) => (
               <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                <div
-                  className={`px-3 py-2 rounded max-w-[80%] text-sm ${
-                    m.role === 'user' ? 'bg-black text-white' : 'bg-gray-100 text-black'
-                  }`}
-                >
-                  {m.content}
+                <div className={`flex flex-col max-w-[85%]`}>
+                  <div
+                    className={`px-4 py-2.5 rounded-2xl text-xs leading-relaxed shadow-sm ${
+                      m.role === 'user' 
+                        ? 'bg-black text-white rounded-br-md' 
+                        : 'bg-white text-gray-800 border border-gray-200 rounded-bl-md'
+                    }`}
+                  >
+                    {m.content}
+                  </div>
+                  {m.timestamp && (
+                    <div className={`text-[10px] text-gray-400 mt-1 px-1 ${
+                      m.role === 'user' ? 'text-right' : 'text-left'
+                    }`}>
+                      {m.timestamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    </div>
+                  )}
                 </div>
               </div>
             ))}
+            {chatPending && (
+              <div className="flex justify-start">
+                <div className="bg-white border border-gray-200 rounded-2xl rounded-bl-md px-4 py-2.5 shadow-sm">
+                  <div className="flex items-center gap-1 text-xs text-gray-500">
+                    <div className="flex space-x-1">
+                      <div className="w-1 h-1 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }}></div>
+                      <div className="w-1 h-1 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></div>
+                      <div className="w-1 h-1 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></div>
+                    </div>
+                    <span className="ml-2">Analyzing...</span>
+                  </div>
+                </div>
+              </div>
+            )}
+            <div ref={messagesEndRef} />
           </div>
-          <form onSubmit={handleChatSubmit} className="p-3 border-t flex items-center gap-2">
-            <Input
-              value={chatInput}
-              onChange={(e) => setChatInput(e.target.value)}
-              placeholder="Type your question..."
-            />
-            <Button type="submit" disabled={!chatInput.trim() || chatPending}>{chatPending ? 'Sending…' : 'Send'}</Button>
-          </form>
+          
+          {/* Input area */}
+          <div className="p-4 bg-white border-t">
+            <form onSubmit={handleChatSubmit} className="space-y-3">
+              <div className="relative">
+                <Input
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  placeholder="Ask about correlations, difficulty, patterns..."
+                  className="text-sm pr-20 py-3 px-4 rounded-xl border-gray-300 focus:border-black min-h-[44px] w-full focus:outline-none"
+                  disabled={chatPending}
+                  maxLength={300}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault()
+                      handleChatSubmit(e)
+                    }
+                  }}
+                />
+                <Button 
+                  type="submit" 
+                  disabled={!chatInput.trim() || chatPending}
+                  className="absolute right-2 top-2 h-10 w-10 p-0 rounded-lg !bg-black hover:!bg-gray-800 !text-white disabled:!bg-gray-300 disabled:!text-gray-500 shadow-sm !border-0"
+                >
+                  {chatPending ? (
+                    <div className="w-4 h-4 border border-white border-t-transparent rounded-full animate-spin"></div>
+                  ) : (
+                    <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
+                      <path d="M10.894 2.553a1 1 0 00-1.788 0l-7 14a1 1 0 001.169 1.409l5-1.429A1 1 0 009 15.571V11a1 1 0 112 0v4.571a1 1 0 00.725.962l5 1.428a1 1 0 001.17-1.408l-7-14z" />
+                    </svg>
+                  )}
+                </Button>
+              </div>
+              <div className="flex items-center justify-between text-[10px] text-gray-500">
+                <span>Press Enter to send, Shift+Enter for new line</span>
+                <span className={`${chatInput.length > 250 ? 'text-orange-500' : chatInput.length > 200 ? 'text-yellow-600' : ''}`}>{chatInput.length}/300</span>
+              </div>
+            </form>
+          </div>
         </Card>
       </div>
     </div>

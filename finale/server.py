@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import BackgroundTasks, FastAPI, File, UploadFile, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse, FileResponse
 from pydantic import BaseModel, Field
 import importlib
 import subprocess
@@ -41,6 +41,15 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+@app.get("/ShellShowdown2025_DetailedGuide.pdf")
+async def get_detailed_guide():
+    """Download the detailed guide PDF."""
+    pdf_path = Path("ShellShowdown2025_DetailedGuide.pdf")
+    if pdf_path.exists():
+        return FileResponse(pdf_path)
+    else:
+        raise HTTPException(status_code=404, detail="PDF not found")
 
 
 # ---- Mock data / helpers ----

@@ -1,17 +1,13 @@
 TODOS:
-- final UI sexify
-- complete ppt
 
-- make demo
-- embed ppt and demo in website
-- deploy
+- deploy to the url
+- add https support in url
+- create the code ready for upload to github
+- make submission
+- make repo public
 
 
 # Ideas for ppt
-- frameworks etc. used
-- quick architecture of the final solution: 5 fold CV, feature engineering, 2 stage tabpfn and mlp, catboost
-- explain in brief, what is transformer, attention, tabpfn why it helps specifically, it makes different mistakes than mlp thats why ensemble
-- explain data statistics; r coefficient etc, why are the difficult targets; avg validation mape on each. correlations between targets; basically all the advanced statistical analysis stuff.
 - explain other advanced and magical stuff I tried like:
     - why i thought solution 5 is stock component and robust_cv using that
     - dirchlet data augmentation since data was around normalized already; student teacher training

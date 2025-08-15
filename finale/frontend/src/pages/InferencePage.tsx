@@ -13,6 +13,7 @@ export const InferencePage: React.FC<InferencePageProps> = ({ startInference }) 
   const [mode, setMode] = useState<'edge'|'fast'|'deep'|''>('')
   const [modeTouched, setModeTouched] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
+  const [isLoading, setIsLoading] = useState(false)
   const models = useQuery({ queryKey: ['models'], queryFn: api.models, refetchInterval: 5000 })
   const status = useQuery({ queryKey: ['model-status', modelId], queryFn: () => api.modelStatus(modelId), enabled: !!modelId, refetchInterval: 2000 })
   const start = useMutation({ mutationFn: (vars: { modelId: string, mode: 'edge'|'fast'|'deep', file: File }) => api.inferModel(vars.modelId, vars.mode, vars.file) })
@@ -53,7 +54,28 @@ export const InferencePage: React.FC<InferencePageProps> = ({ startInference }) 
               </div>
             )}
             <div><Label>Select file</Label><Input type="file" onChange={(e) => setFile(e.target.files?.[0] || null)} accept=".csv" /></div>
-            <Button onClick={() => { setModeTouched(true); if (!mode) { setErrorMsg('Please select a mode'); return; } setErrorMsg(''); if (file && modelId && mode) start.mutate({ modelId, mode: mode as any, file }) }} disabled={!file || !modelId || start.isPending} className="w-full">{start.isPending ? 'Queued…' : 'Start Inference'}</Button>
+            <Button 
+              onClick={async () => { 
+                setModeTouched(true); 
+                if (!mode) { 
+                  setErrorMsg('Please select a mode'); 
+                  return; 
+                } 
+                setErrorMsg(''); 
+                if (file && modelId && mode) {
+                  setIsLoading(true);
+                  start.mutate({ modelId, mode: mode as any, file });
+                  setTimeout(() => setIsLoading(false), 3000);
+                }
+              }} 
+              disabled={!file || !modelId || start.isPending || isLoading} 
+              className="w-full flex items-center justify-center gap-2"
+            >
+              {(start.isPending || isLoading) && (
+                <div className="w-4 h-4 border-2 border-gray-400 border-t-transparent rounded-full animate-spin"></div>
+              )}
+              {start.isPending ? 'Queued…' : isLoading ? 'Starting…' : 'Start Inference'}
+            </Button>
             {errorMsg && (<div className="text-xs text-red-600 mt-2">{errorMsg}</div>)}
           </div>
         </Card>
@@ -84,6 +106,23 @@ export const InferencePage: React.FC<InferencePageProps> = ({ startInference }) 
           ) : <div className="text-sm muted">Select a model to view status</div>}
         </Card>
       </div>
+      <Card className="p-4">
+        <h3 className="font-semibold mb-2">About modes</h3>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
+          <div className="space-y-1">
+            <div className="font-medium">edge</div>
+            <p className="text-gray-600">Fastest CPU‑only path. Runs a lightweight MLP; ideal for edge sensors or constrained devices.</p>
+          </div>
+          <div className="space-y-1">
+            <div className="font-medium">fast</div>
+            <p className="text-gray-600">Requires GPU. Trains MLP + TabPFN and blends with CatBoost using fewer iterations for quicker turnaround.</p>
+          </div>
+          <div className="space-y-1">
+            <div className="font-medium">deep</div>
+            <p className="text-gray-600">Requires GPU. Trains full MLP + TabPFN and CatBoost at higher compute for best accuracy, trading off latency.</p>
+          </div>
+        </div>
+      </Card>
     </div>
   )
 }

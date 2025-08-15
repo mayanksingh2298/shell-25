@@ -10,6 +10,8 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({ startTraining }) => 
   const [modelId, setModelId] = useState('')
   const [mode, setMode] = useState<'edge'|'fast'|'deep'|''>('')
   const [modeTouched, setModeTouched] = useState(false)
+  const [isLoading, setIsLoading] = useState(false)
+  const [isCancelLoading, setIsCancelLoading] = useState(false)
   const models = useQuery({ queryKey: ['models'], queryFn: api.models, refetchInterval: 5000 })
   const status = useQuery({ queryKey: ['model-status', modelId], queryFn: () => api.modelStatus(modelId), enabled: !!modelId, refetchInterval: 2000 })
   const start = useMutation({ mutationFn: (vars: { modelId: string, mode: 'edge'|'fast'|'deep' }) => api.trainModel(vars.modelId, vars.mode) })
@@ -40,20 +42,75 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({ startTraining }) => 
             </div>
             {modeTouched && !mode && (<div className="text-xs text-red-600 mt-1">Please select a mode</div>)}
           </div>
-          <Button onClick={() => { setModeTouched(true); if (!modelId) return; if (existingModelIds.includes(modelId)) { alert('A model with this name already exists. Please choose a different name.'); return; } if (modelId && mode) start.mutate({ modelId, mode: mode as any }) }} disabled={!modelId || start.isPending}>{start.isPending ? 'Queued…' : 'Start Training'}</Button>
+          <Button 
+            onClick={async () => { 
+              setModeTouched(true); 
+              if (!modelId) return; 
+              if (existingModelIds.includes(modelId)) { 
+                alert('A model with this name already exists. Please choose a different name.'); 
+                return; 
+              } 
+              if (modelId && mode) {
+                setIsLoading(true);
+                start.mutate({ modelId, mode: mode as any });
+                setTimeout(() => setIsLoading(false), 3000);
+              }
+            }} 
+            disabled={!modelId || start.isPending || isLoading}
+            className="flex items-center gap-2"
+          >
+            {(start.isPending || isLoading) && (
+              <div className="w-4 h-4 border-2 border-gray-400 border-t-transparent rounded-full animate-spin"></div>
+            )}
+            {start.isPending ? 'Queued…' : isLoading ? 'Starting…' : 'Start Training'}
+          </Button>
         </Card>
         <Card className="p-6">
           <h3 className="text-lg font-semibold mb-4">Training Logs</h3>
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <span className="text-sm text-gray-500">Model status: {status.data?.status || '—'}</span>
-              {status.data?.status === 'TRAINING' && (<Button onClick={() => modelId && cancel.mutate(modelId)} disabled={!modelId || cancel.isPending}>Cancel Training</Button>)}
+              {status.data?.status === 'TRAINING' && (
+                <Button 
+                  onClick={() => {
+                    if (modelId) {
+                      setIsCancelLoading(true);
+                      cancel.mutate(modelId);
+                      setTimeout(() => setIsCancelLoading(false), 3000);
+                    }
+                  }} 
+                  disabled={!modelId || cancel.isPending || isCancelLoading}
+                  className="flex items-center gap-2"
+                >
+                  {(cancel.isPending || isCancelLoading) && (
+                    <div className="w-4 h-4 border-2 border-gray-400 border-t-transparent rounded-full animate-spin"></div>
+                  )}
+                  Cancel Training
+                </Button>
+              )}
             </div>
             <ProgressLive lines={status.data?.logs?.training} busy={status.data?.status === 'TRAINING'} className="mb-2" idleText="Preparing training…" />
             <div className="text-xs font-mono whitespace-pre-wrap bg-gray-50 p-3 rounded h-96 overflow-auto">{[...(status.data?.logs?.training || [])].join('\n') || 'No logs yet'}</div>
           </div>
         </Card>
       </div>
+      <Card className="p-4">
+        <h3 className="font-semibold mb-2">About modes</h3>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
+          <div className="space-y-1">
+            <div className="font-medium">edge</div>
+            <p className="text-gray-600">Fastest CPU‑only path. Runs a lightweight MLP; ideal for edge sensors or constrained devices.</p>
+          </div>
+          <div className="space-y-1">
+            <div className="font-medium">fast</div>
+            <p className="text-gray-600">Requires GPU. Trains MLP + TabPFN and blends with CatBoost using fewer iterations for quicker turnaround.</p>
+          </div>
+          <div className="space-y-1">
+            <div className="font-medium">deep</div>
+            <p className="text-gray-600">Requires GPU. Trains full MLP + TabPFN and CatBoost at higher compute for best accuracy, trading off latency.</p>
+          </div>
+        </div>
+      </Card>
     </div>
   )
 }

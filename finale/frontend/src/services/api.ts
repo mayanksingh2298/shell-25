@@ -17,6 +17,7 @@ export const api = {
   trainModel: (modelId: string, mode: 'edge'|'fast'|'deep') => fetch(`${API_BASE}/models/${modelId}/train/start?mode=${mode}`, { method: 'POST' }).then((r) => r.json()),
   inferModel: (modelId: string, mode: 'edge'|'fast'|'deep', file: File) => { const fd = new FormData(); fd.append('file', file); return fetch(`${API_BASE}/models/${modelId}/infer/start?mode=${mode}`, { method: 'POST', body: fd }).then((r) => r.json()) },
   downloadResultsUrl: (modelId: string) => `${API_BASE}/models/${modelId}/results.csv`,
+  detailedGuideUrl: () => `${API_BASE}/ShellShowdown2025_DetailedGuide.pdf`,
   cancelTraining: (modelId: string, del: boolean = true) => fetch(`${API_BASE}/models/${modelId}/train/cancel?delete=${del ? 'true' : 'false'}`, { method: 'POST' }).then((r) => r.json()),
   liveSamples: () => fetch(`${API_BASE}/live-samples`).then((r)=>r.json()),
   inferSingle: (modelId: string, mode: 'edge'|'fast'|'deep', row: Record<string, any>) => fetch(`${API_BASE}/models/${modelId}/infer/single?mode=${mode}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(row) }).then((r)=>r.json()),
