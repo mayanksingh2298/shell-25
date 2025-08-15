@@ -1,7 +1,5 @@
 TODOS:
 
-- deploy to the url
-- add https support in url
 - create the code ready for upload to github
 - make submission
 - make repo public
