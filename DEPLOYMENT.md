@@ -1,14 +1,13 @@
 TODOS:
 - final UI sexify
-- add model architecture on home page
 - complete ppt
+
 - make demo
+- embed ppt and demo in website
 - deploy
-- update how tos on home page
+
 
 # Ideas for ppt
-- should have a link to demo video
-- should have a link which takes to the application
 - frameworks etc. used
 - quick architecture of the final solution: 5 fold CV, feature engineering, 2 stage tabpfn and mlp, catboost
 - explain in brief, what is transformer, attention, tabpfn why it helps specifically, it makes different mistakes than mlp thats why ensemble

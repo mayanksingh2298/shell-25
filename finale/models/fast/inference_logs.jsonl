@@ -1,7 +1,64 @@
-{"ts":"2025-08-09T19:23:46.759409Z","event":"start","kind":"inference","mode":"edge"}
-{"ts":"2025-08-09T19:23:46.785471Z","stage":"mlp_ind_infer","fold":1}
-{"ts":"2025-08-09T19:23:46.793424Z","stage":"mlp_ind_infer","fold":2}
-{"ts":"2025-08-09T19:23:46.800013Z","stage":"mlp_ind_infer","fold":3}
-{"ts":"2025-08-09T19:23:46.805958Z","stage":"mlp_ind_infer","fold":4}
-{"ts":"2025-08-09T19:23:46.811057Z","stage":"mlp_ind_infer","fold":5}
-{"ts":"2025-08-09T19:23:46.812485Z","event":"finish","ok":true,"rows":1 }
+{"ts":"2025-08-14T09:44:52.156276Z","event":"start","kind":"inference","mode":"edge"}
+{"ts": "2025-08-14T09:44:52.167742Z", "title": "Infer MLP - Folds", "progress": 0, "total": 5}
+{"ts": "2025-08-14T09:44:52.168460Z", "title": "Infer MLP Targets (Fold 1/5)", "progress": 1, "total": 10}
+{"ts": "2025-08-14T09:44:52.172314Z", "title": "Infer MLP Targets (Fold 1/5)", "progress": 2, "total": 10}
+{"ts": "2025-08-14T09:44:52.173094Z", "title": "Infer MLP Targets (Fold 1/5)", "progress": 3, "total": 10}
+{"ts": "2025-08-14T09:44:52.173788Z", "title": "Infer MLP Targets (Fold 1/5)", "progress": 4, "total": 10}
+{"ts": "2025-08-14T09:44:52.174370Z", "title": "Infer MLP Targets (Fold 1/5)", "progress": 5, "total": 10}
+{"ts": "2025-08-14T09:44:52.174953Z", "title": "Infer MLP Targets (Fold 1/5)", "progress": 6, "total": 10}
+{"ts": "2025-08-14T09:44:52.175422Z", "title": "Infer MLP Targets (Fold 1/5)", "progress": 7, "total": 10}
+{"ts": "2025-08-14T09:44:52.175821Z", "title": "Infer MLP Targets (Fold 1/5)", "progress": 8, "total": 10}
+{"ts": "2025-08-14T09:44:52.176448Z", "title": "Infer MLP Targets (Fold 1/5)", "progress": 9, "total": 10}
+{"ts": "2025-08-14T09:44:52.177102Z", "title": "Infer MLP Targets (Fold 1/5)", "progress": 10, "total": 10}
+{"ts":"2025-08-14T09:44:52.177540Z","stage":"mlp_ind_infer","fold":1}
+{"ts": "2025-08-14T09:44:52.177547Z", "title": "Infer MLP - Folds", "progress": 1, "total": 5}
+{"ts": "2025-08-14T09:44:52.177692Z", "title": "Infer MLP Targets (Fold 2/5)", "progress": 1, "total": 10}
+{"ts": "2025-08-14T09:44:52.178209Z", "title": "Infer MLP Targets (Fold 2/5)", "progress": 2, "total": 10}
+{"ts": "2025-08-14T09:44:52.178718Z", "title": "Infer MLP Targets (Fold 2/5)", "progress": 3, "total": 10}
+{"ts": "2025-08-14T09:44:52.179204Z", "title": "Infer MLP Targets (Fold 2/5)", "progress": 4, "total": 10}
+{"ts": "2025-08-14T09:44:52.179811Z", "title": "Infer MLP Targets (Fold 2/5)", "progress": 5, "total": 10}
+{"ts": "2025-08-14T09:44:52.180394Z", "title": "Infer MLP Targets (Fold 2/5)", "progress": 6, "total": 10}
+{"ts": "2025-08-14T09:44:52.181251Z", "title": "Infer MLP Targets (Fold 2/5)", "progress": 7, "total": 10}
+{"ts": "2025-08-14T09:44:52.181847Z", "title": "Infer MLP Targets (Fold 2/5)", "progress": 8, "total": 10}
+{"ts": "2025-08-14T09:44:52.182440Z", "title": "Infer MLP Targets (Fold 2/5)", "progress": 9, "total": 10}
+{"ts": "2025-08-14T09:44:52.182984Z", "title": "Infer MLP Targets (Fold 2/5)", "progress": 10, "total": 10}
+{"ts":"2025-08-14T09:44:52.183651Z","stage":"mlp_ind_infer","fold":2}
+{"ts": "2025-08-14T09:44:52.183661Z", "title": "Infer MLP - Folds", "progress": 2, "total": 5}
+{"ts": "2025-08-14T09:44:52.183832Z", "title": "Infer MLP Targets (Fold 3/5)", "progress": 1, "total": 10}
+{"ts": "2025-08-14T09:44:52.184467Z", "title": "Infer MLP Targets (Fold 3/5)", "progress": 2, "total": 10}
+{"ts": "2025-08-14T09:44:52.184832Z", "title": "Infer MLP Targets (Fold 3/5)", "progress": 3, "total": 10}
+{"ts": "2025-08-14T09:44:52.185351Z", "title": "Infer MLP Targets (Fold 3/5)", "progress": 4, "total": 10}
+{"ts": "2025-08-14T09:44:52.185842Z", "title": "Infer MLP Targets (Fold 3/5)", "progress": 5, "total": 10}
+{"ts": "2025-08-14T09:44:52.186185Z", "title": "Infer MLP Targets (Fold 3/5)", "progress": 6, "total": 10}
+{"ts": "2025-08-14T09:44:52.186701Z", "title": "Infer MLP Targets (Fold 3/5)", "progress": 7, "total": 10}
+{"ts": "2025-08-14T09:44:52.187163Z", "title": "Infer MLP Targets (Fold 3/5)", "progress": 8, "total": 10}
+{"ts": "2025-08-14T09:44:52.187503Z", "title": "Infer MLP Targets (Fold 3/5)", "progress": 9, "total": 10}
+{"ts": "2025-08-14T09:44:52.188092Z", "title": "Infer MLP Targets (Fold 3/5)", "progress": 10, "total": 10}
+{"ts":"2025-08-14T09:44:52.188574Z","stage":"mlp_ind_infer","fold":3}
+{"ts": "2025-08-14T09:44:52.188579Z", "title": "Infer MLP - Folds", "progress": 3, "total": 5}
+{"ts": "2025-08-14T09:44:52.188699Z", "title": "Infer MLP Targets (Fold 4/5)", "progress": 1, "total": 10}
+{"ts": "2025-08-14T09:44:52.189547Z", "title": "Infer MLP Targets (Fold 4/5)", "progress": 2, "total": 10}
+{"ts": "2025-08-14T09:44:52.190125Z", "title": "Infer MLP Targets (Fold 4/5)", "progress": 3, "total": 10}
+{"ts": "2025-08-14T09:44:52.190690Z", "title": "Infer MLP Targets (Fold 4/5)", "progress": 4, "total": 10}
+{"ts": "2025-08-14T09:44:52.191188Z", "title": "Infer MLP Targets (Fold 4/5)", "progress": 5, "total": 10}
+{"ts": "2025-08-14T09:44:52.191499Z", "title": "Infer MLP Targets (Fold 4/5)", "progress": 6, "total": 10}
+{"ts": "2025-08-14T09:44:52.192110Z", "title": "Infer MLP Targets (Fold 4/5)", "progress": 7, "total": 10}
+{"ts": "2025-08-14T09:44:52.192653Z", "title": "Infer MLP Targets (Fold 4/5)", "progress": 8, "total": 10}
+{"ts": "2025-08-14T09:44:52.193163Z", "title": "Infer MLP Targets (Fold 4/5)", "progress": 9, "total": 10}
+{"ts": "2025-08-14T09:44:52.193743Z", "title": "Infer MLP Targets (Fold 4/5)", "progress": 10, "total": 10}
+{"ts":"2025-08-14T09:44:52.194247Z","stage":"mlp_ind_infer","fold":4}
+{"ts": "2025-08-14T09:44:52.194254Z", "title": "Infer MLP - Folds", "progress": 4, "total": 5}
+{"ts": "2025-08-14T09:44:52.194396Z", "title": "Infer MLP Targets (Fold 5/5)", "progress": 1, "total": 10}
+{"ts": "2025-08-14T09:44:52.194893Z", "title": "Infer MLP Targets (Fold 5/5)", "progress": 2, "total": 10}
+{"ts": "2025-08-14T09:44:52.195350Z", "title": "Infer MLP Targets (Fold 5/5)", "progress": 3, "total": 10}
+{"ts": "2025-08-14T09:44:52.195845Z", "title": "Infer MLP Targets (Fold 5/5)", "progress": 4, "total": 10}
+{"ts": "2025-08-14T09:44:52.196300Z", "title": "Infer MLP Targets (Fold 5/5)", "progress": 5, "total": 10}
+{"ts": "2025-08-14T09:44:52.196764Z", "title": "Infer MLP Targets (Fold 5/5)", "progress": 6, "total": 10}
+{"ts": "2025-08-14T09:44:52.197281Z", "title": "Infer MLP Targets (Fold 5/5)", "progress": 7, "total": 10}
+{"ts": "2025-08-14T09:44:52.197719Z", "title": "Infer MLP Targets (Fold 5/5)", "progress": 8, "total": 10}
+{"ts": "2025-08-14T09:44:52.197994Z", "title": "Infer MLP Targets (Fold 5/5)", "progress": 9, "total": 10}
+{"ts": "2025-08-14T09:44:52.198252Z", "title": "Infer MLP Targets (Fold 5/5)", "progress": 10, "total": 10}
+{"ts":"2025-08-14T09:44:52.198534Z","stage":"mlp_ind_infer","fold":5}
+{"ts": "2025-08-14T09:44:52.198539Z", "title": "Infer MLP - Folds", "progress": 5, "total": 5}
+{"ts":"2025-08-14T09:44:52.199630Z","event":"finish","ok":true,"rows":1 }
+{"ts": "2025-08-14T09:44:52.199636Z", "title": "Inference (single)", "progress": 1, "total": 1}
